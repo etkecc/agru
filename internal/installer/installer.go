@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,10 +76,13 @@ func (i *Installer) InstallMissing(entries models.File, colls models.Collections
 	if err := i.bootstrapRoles(); err != nil {
 		return err
 	}
-	if err := i.bootstrapCollections(); err != nil {
-		return err
+	// create ansible_collections only when agru has a collection to install; runs without one never write to collPath
+	if slices.ContainsFunc(colls, func(c *models.Collection) bool { return c.Unsupported() == "" }) {
+		if err := i.bootstrapCollections(); err != nil {
+			return err
+		}
 	}
-	// dirs exist now: refresh fsys, then snapshot locally.
+	// refresh fsys and collFS, then snapshot locally.
 	i.fsys = os.DirFS(i.rolesPath)
 	i.collFS = os.DirFS(i.collPath)
 

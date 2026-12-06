@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/etkecc/agru/internal/models"
 )
 
@@ -555,5 +557,70 @@ func TestInstallMissingSkipsIncludeEntries(t *testing.T) {
 	}
 	if fr.called("git clone") {
 		t.Error("InstallMissing() should not call git clone for include-only entries")
+	}
+}
+
+func TestInstallMissingWithoutCollectionsLeavesCollectionsPathAlone(t *testing.T) {
+	tmp := t.TempDir()
+	collPath := filepath.Join(tmp, "collections")
+	inst := &Installer{
+		runner:    newFakeRunner(),
+		fsys:      fstest.MapFS{},
+		rolesPath: filepath.Join(tmp, "roles"),
+		collPath:  collPath,
+		limit:     1,
+	}
+	if err := inst.InstallMissing(models.File{}, nil, nil); err != nil {
+		t.Fatalf("InstallMissing() without collections error = %v", err)
+	}
+	// a run without collections must not create the collections path, so that such runs work without write access to it
+	if _, err := os.Stat(collPath); !os.IsNotExist(err) {
+		t.Errorf("InstallMissing() without collections created %s: stat error = %v", collPath, err)
+	}
+}
+
+func TestInstallMissingWithInstallableCollectionCreatesCollectionsPath(t *testing.T) {
+	tmp := t.TempDir()
+	collPath := filepath.Join(tmp, "collections")
+	fr := newFakeRunner()
+	fr.outputs["git clone"] = ""
+	fr.errors["git clone"] = errors.New("simulated clone failure")
+	inst := &Installer{
+		runner:    fr,
+		fsys:      fstest.MapFS{},
+		rolesPath: filepath.Join(tmp, "roles"),
+		collPath:  collPath,
+		limit:     1,
+		cleanup:   true,
+	}
+	if err := inst.InstallMissing(models.File{}, models.Collections{newCollection(t, "3.13.0")}, nil); err == nil {
+		t.Fatal("InstallMissing() = nil, want the simulated clone failure")
+	}
+	collDir := filepath.Join(collPath, "ansible_collections")
+	if _, err := os.Stat(collDir); err != nil {
+		t.Errorf("InstallMissing() with an installable collection did not create %s: %v", collDir, err)
+	}
+}
+
+func TestInstallMissingWithOnlySkippedCollectionsLeavesCollectionsPathAlone(t *testing.T) {
+	tmp := t.TempDir()
+	collPath := filepath.Join(tmp, "collections")
+	var colls models.Collections
+	if err := yaml.Unmarshal([]byte("- name: community.general\n  version: 8.0.0\n"), &colls); err != nil {
+		t.Fatalf("parsing collection fixture: %v", err)
+	}
+	inst := &Installer{
+		runner:    newFakeRunner(),
+		fsys:      fstest.MapFS{},
+		rolesPath: filepath.Join(tmp, "roles"),
+		collPath:  collPath,
+		limit:     1,
+	}
+	if err := inst.InstallMissing(models.File{}, colls, nil); err != nil {
+		t.Fatalf("InstallMissing() with only skipped collections error = %v", err)
+	}
+	// agru skips Galaxy-sourced collections, so it has nothing to write to the collections path
+	if _, err := os.Stat(collPath); !os.IsNotExist(err) {
+		t.Errorf("InstallMissing() with only skipped collections created %s: stat error = %v", collPath, err)
 	}
 }
