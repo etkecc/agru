@@ -6,23 +6,29 @@ import "testing"
 
 // Pins and sources below are copied from the consumers' own requirements.yml files.
 const (
-	etkeccCleanupPin = "v1.0.0-1" // one release behind upstream v1.0.0-2, so -u has something to move
+	etkeccCleanupPin = "v1.0.0-1" // far behind upstream v2.0.0-2, so -u has something to move
 	etkeccCleanupSrc = "git+https://github.com/mother-of-all-self-hosting/ansible-role-cleanup.git"
 	etkeccHelpSHA    = "717de2c7fb03f8124abc2beeb34980305f723f33"
-	mashActualPin    = "v26.8.1-0"
-	mashActualSrc    = "git+https://iris.radicle.network/z2chD7Kt74JwEMafxTooxN7MaeYtK.git"
+	mashActualPin    = "v26.10.0-0" // staged lag: mash keeps pins current, so the bump axis pins this one behind
+	mashActualSrc    = "git+https://progressiv.radicle.garden/z2chD7Kt74JwEMafxTooxN7MaeYtK.git"
 	mashRuntimeSHA   = "9b4b088c62b528b73a9a7c93d3109b091dd42ec6"
 	mdadAuxPin       = "v1.0.0-8" // staged lag: mdad keeps all pins current, so the bump axis pins this one behind
 	mdadAuxSrc       = "git+https://github.com/mother-of-all-self-hosting/ansible-role-aux.git"
-	mdadDockerPin    = "8.0.0"
+	mdadDockerPin    = "8.0.1"
 	mdadPreserverSHA = "dd6e15246b7a9a2d921e0b3f9cd8a4a917a1bb2f"
 )
+
+// installRolesAgru is the agru call both consumers' bin/install-roles.py builds for a missing-roles temp file.
+const installRolesAgru = `command = ["agru", "-r", requirements_path, "-p", roles_path, "-no-tui"]`
+
+// mdadInstall is what mdad's bin/install-roles.py hands agru; its temp file stands in as requirements.yml here.
+var mdadInstall = []string{"-r", "{{dir}}/requirements.yml", "-p", "roles/galaxy/", "-no-tui"}
 
 // etkecc pulls its own roles through the justfile and runs agru unattended from a schedule.
 var etkeccPull = &caller{
 	repo:   "etkecc/ansible",
 	recipe: "justfile: pull-roles",
-	source: "https://github.com/etkecc/ansible/blob/c332827935307c2163801026082edc261ac7ed43/justfile#L83-L90",
+	source: "https://github.com/etkecc/ansible/blob/6d1c982aae7bee69aa9f074fa4b15c445c8161c2/justfile#L82-L89",
 	argv:   []string{"-p", "roles/galaxy/"},
 	drift: []check{{
 		url:  "https://raw.githubusercontent.com/etkecc/ansible/HEAD/justfile",
@@ -34,7 +40,7 @@ var etkeccPull = &caller{
 var etkeccCI = &caller{
 	repo:   "etkecc/ansible",
 	recipe: "workflow: update.yml, step Update components",
-	source: "https://github.com/etkecc/ansible/blob/c332827935307c2163801026082edc261ac7ed43/.github/workflows/update.yml#L66-L75",
+	source: "https://github.com/etkecc/ansible/blob/6d1c982aae7bee69aa9f074fa4b15c445c8161c2/.github/workflows/update.yml#L65-L74",
 	argv:   []string{"-u", "-p", "roles/galaxy/"},
 	drift: []check{{
 		url:  "https://raw.githubusercontent.com/etkecc/ansible/HEAD/.github/workflows/update.yml",
@@ -42,50 +48,80 @@ var etkeccCI = &caller{
 	}},
 }
 
-// mash passes an absolute requirements path, still passes the deprecated -no-tui, and hosts 104 roles on Radicle.
+// mash's roles recipe delegates to bin/install-roles.py, which hands agru a temp file and the deprecated -no-tui.
 var mashRoles = &caller{
 	repo:   "mash-playbook",
-	recipe: "justfile: roles",
-	source: "https://github.com/mother-of-all-self-hosting/mash-playbook/blob/38f7fce505c89510947abe60de6a28d55f0903fd/justfile#L26-L36",
+	recipe: "justfile: roles -> bin/install-roles.py",
+	source: "https://github.com/mother-of-all-self-hosting/mash-playbook/blob/9786f5c1b07fc019260d8566b2bd1544a443ad54/justfile#L32-L34",
 	argv:   []string{"-r", "{{dir}}/requirements.yml", "-p", "roles/galaxy/", "-no-tui"},
-	drift: []check{{
-		url: "https://raw.githubusercontent.com/mother-of-all-self-hosting/mash-playbook/HEAD/justfile",
-		want: []string{
-			"agru -r {{ justfile_directory() }}/requirements.yml -p roles/galaxy/ -no-tui",
-			"agru -r {{ templates_directory_path }}/requirements.yml -p roles/galaxy/ -no-tui {{ flags }}",
+	drift: []check{
+		{
+			url:  "https://raw.githubusercontent.com/mother-of-all-self-hosting/mash-playbook/HEAD/justfile",
+			want: []string{"--justfile {{ quote(justfile()) }} _install-roles {{ flags }}"},
 		},
-	}},
+		{
+			url:  "https://raw.githubusercontent.com/mother-of-all-self-hosting/mash-playbook/HEAD/bin/install-roles.py",
+			want: []string{installRolesAgru},
+		},
+	},
 }
 
-// mash's update recipe reads the generated-from template file instead of the root one.
+// mash's update recipe bumps every component file in place with -i=false, then installs through _install-roles.
 var mashUpdate = &caller{
 	repo:   "mash-playbook",
 	recipe: "justfile: update",
-	source: "https://github.com/mother-of-all-self-hosting/mash-playbook/blob/38f7fce505c89510947abe60de6a28d55f0903fd/justfile#L91-L101",
-	argv:   []string{"-r", "{{dir}}/templates/requirements.yml", "-p", "roles/galaxy/", "-no-tui"},
+	source: "https://github.com/mother-of-all-self-hosting/mash-playbook/blob/9786f5c1b07fc019260d8566b2bd1544a443ad54/justfile#L71-L77",
+	argv: []string{
+		"-r", "{{dir}}/components/actual/requirements.yml",
+		"-r", "{{dir}}/components/playbook_runtime_messages/requirements.yml",
+		"-p", "roles/galaxy/", "-no-tui", "-i=false",
+	},
+	drift: []check{
+		{
+			url:  "https://raw.githubusercontent.com/mother-of-all-self-hosting/mash-playbook/HEAD/justfile",
+			want: []string{`set -- "$@" -r "$requirements_path"`, `agru "$@" -p roles/galaxy/ -no-tui -i=false -u`},
+		},
+		{
+			url:  "https://raw.githubusercontent.com/mother-of-all-self-hosting/mash-playbook/HEAD/bin/install-roles.py",
+			want: []string{installRolesAgru},
+		},
+	},
 }
 
-// mdad relies on the default requirements.yml lookup, and pins four tagless roles by sha.
+// mdad's roles recipe delegates to bin/install-roles.py, which passes a temp file.
 var mdadRoles = &caller{
 	repo:   "matrix-docker-ansible-deploy",
-	recipe: "justfile: roles",
-	source: "https://github.com/spantaleev/matrix-docker-ansible-deploy/blob/f9b4a7f071dc85737a500a1d842d9688c0d04696/justfile#L22-L30",
-	argv:   []string{"-p", "roles/galaxy/", "-no-tui"},
-	drift: []check{{
-		url: "https://raw.githubusercontent.com/spantaleev/matrix-docker-ansible-deploy/HEAD/justfile",
-		want: []string{
-			"agru -p roles/galaxy/ -no-tui",
-			"agru -p roles/galaxy/ -no-tui {{ flags }}",
+	recipe: "justfile: roles -> bin/install-roles.py",
+	source: "https://github.com/spantaleev/matrix-docker-ansible-deploy/blob/ab50d85ee8cc8f52b6cd625b5934e8b62efaf8dd/justfile#L27-L29",
+	argv:   mdadInstall,
+	drift: []check{
+		{
+			url:  "https://raw.githubusercontent.com/spantaleev/matrix-docker-ansible-deploy/HEAD/justfile",
+			want: []string{"--justfile {{ quote(justfile()) }} _install-roles {{ flags }}"},
 		},
-	}},
+		{
+			url:  "https://raw.githubusercontent.com/spantaleev/matrix-docker-ansible-deploy/HEAD/bin/install-roles.py",
+			want: []string{installRolesAgru},
+		},
+	},
 }
 
-// mdad's update recipe is the same argv with the flags its users pass, `-u` among them.
+// mdad's update recipe bumps the default requirements.yml in place with -i=false, then installs through _install-roles.
 var mdadUpdate = &caller{
 	repo:   "matrix-docker-ansible-deploy",
 	recipe: "justfile: update",
-	source: "https://github.com/spantaleev/matrix-docker-ansible-deploy/blob/f9b4a7f071dc85737a500a1d842d9688c0d04696/justfile#L31-L42",
-	argv:   []string{"-p", "roles/galaxy/", "-no-tui"},
+	source: "https://github.com/spantaleev/matrix-docker-ansible-deploy/blob/ab50d85ee8cc8f52b6cd625b5934e8b62efaf8dd/justfile#L46-L49",
+	argv:   []string{"-p", "roles/galaxy/", "-no-tui", "-i=false"},
+	drift: []check{
+		{
+			url:  "https://raw.githubusercontent.com/spantaleev/matrix-docker-ansible-deploy/HEAD/justfile",
+			want: []string{"agru -p roles/galaxy/ -no-tui -i=false -u"},
+		},
+		{
+			url:  "https://raw.githubusercontent.com/spantaleev/matrix-docker-ansible-deploy/HEAD/bin/install-roles.py",
+			want: []string{installRolesAgru},
+		},
+	},
 }
 
 // etkeccPinned is etkecc's requirements.yml shape: list form, an include of the mdad submodule, tag and main pins.
@@ -110,17 +146,35 @@ const etkeccUpstream = `---
   version: 717de2c7fb03f8124abc2beeb34980305f723f33
   name: playbook_help
 - src: git+https://github.com/geerlingguy/ansible-role-docker
-  version: 8.0.0
+  version: 8.0.1
   name: docker
 `
 
-// mashPinned is mash's requirements.yml shape: Radicle host, activation_prefix extras, an empty prefix, a sha pin.
+// mashPinned is the temp requirements file install-roles.py hands agru: a Radicle tag pin and a tagless sha pin.
 const mashPinned = `---
 
-- src: git+https://iris.radicle.network/z2chD7Kt74JwEMafxTooxN7MaeYtK.git
-  version: v26.8.1-0
+- src: git+https://progressiv.radicle.garden/z2chD7Kt74JwEMafxTooxN7MaeYtK.git
+  version: v26.10.0-0
   name: actual
   activation_prefix: actual_
+- src: git+https://github.com/devture/com.devture.ansible.role.playbook_runtime_messages.git
+  version: 9b4b088c62b528b73a9a7c93d3109b091dd42ec6
+  name: playbook_runtime_messages
+  activation_prefix: ""
+`
+
+// mashActual is mash's components/actual/requirements.yml: the Radicle tag pin the update axis moves.
+const mashActual = `---
+
+- src: git+https://progressiv.radicle.garden/z2chD7Kt74JwEMafxTooxN7MaeYtK.git
+  version: v26.10.0-0
+  name: actual
+  activation_prefix: actual_
+`
+
+// mashRuntime is mash's components/playbook_runtime_messages/requirements.yml: the sha pin update must leave alone.
+const mashRuntime = `---
+
 - src: git+https://github.com/devture/com.devture.ansible.role.playbook_runtime_messages.git
   version: 9b4b088c62b528b73a9a7c93d3109b091dd42ec6
   name: playbook_runtime_messages
@@ -134,7 +188,7 @@ const mdadPinned = `---
   version: v1.0.0-8
   name: auxiliary
 - src: git+https://github.com/geerlingguy/ansible-role-docker
-  version: 8.0.0
+  version: 8.0.1
   name: docker
 - src: git+https://github.com/devture/com.devture.ansible.role.playbook_state_preserver.git
   version: dd6e15246b7a9a2d921e0b3f9cd8a4a917a1bb2f
@@ -184,16 +238,31 @@ func TestMashJustRoles(t *testing.T) {
 
 // TestMashJustUpdate runs `just update -u`: the Radicle tag pin moves, the tagless sha pin does not.
 func TestMashJustUpdate(t *testing.T) {
-	p := newProject(t, mashUpdate, map[string]string{"templates/requirements.yml": mashPinned})
-	before := p.read("templates/requirements.yml")
+	const actualPath = "components/actual/requirements.yml"
+	const runtimePath = "components/playbook_runtime_messages/requirements.yml"
+	p := newProject(t, mashUpdate, map[string]string{
+		actualPath:  mashActual,
+		runtimePath: mashRuntime,
+	})
+	before, runtimeBefore := p.read(actualPath), p.read(runtimePath)
 	bumped := newestTag(t, mashActualSrc)
+	if bumped == mashActualPin {
+		t.Fatalf("fixture is no longer behind: pin %s at an older tag of %s", mashActualPin, mashActualSrc)
+	}
 	p.requireOK(p.run("-u"))
-	p.requireTextEqual("templates/requirements.yml", p.read("templates/requirements.yml"), replacePin(before, mashActualPin, bumped))
+	p.requireTextEqual(actualPath, p.read(actualPath), replacePin(before, mashActualPin, bumped))
+	p.requireTextEqual(runtimePath, p.read(runtimePath), runtimeBefore)
+	// _install-roles then installs the missing pins; the component files stand in for its temp file.
+	p.requireOK(p.runArgs(
+		"-r", p.path(actualPath),
+		"-r", p.path(runtimePath),
+		"-p", "roles/galaxy/", "-no-tui",
+	))
 	p.requireInstalled("actual", bumped)
 	p.requireInstalled("playbook_runtime_messages", mashRuntimeSHA)
 }
 
-// TestMdadJustRoles runs `just roles`: default requirements.yml lookup plus -no-tui.
+// TestMdadJustRoles runs `just roles`: absolute -r plus -no-tui.
 func TestMdadJustRoles(t *testing.T) {
 	p := newProject(t, mdadRoles, map[string]string{"requirements.yml": mdadPinned})
 	p.requireOK(p.run())
@@ -212,6 +281,8 @@ func TestMdadJustUpdate(t *testing.T) {
 	}
 	p.requireOK(p.run("-u"))
 	p.requireTextEqual("requirements.yml", p.read("requirements.yml"), replacePin(before, mdadAuxPin, bumped))
+	// _install-roles then installs the missing pins from the bumped file.
+	p.requireOK(p.runArgs(mdadInstall...))
 	p.requireInstalled("auxiliary", bumped)
 	p.requireInstalled("docker", mdadDockerPin)
 	p.requireInstalled("playbook_state_preserver", mdadPreserverSHA)

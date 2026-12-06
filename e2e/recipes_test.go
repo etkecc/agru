@@ -26,7 +26,7 @@ func (e *statusError) Error() string {
 // TestConsumerRecipesStillEmulated fetches each caller's recipe at HEAD and fails when the emulation went stale.
 func TestConsumerRecipesStillEmulated(t *testing.T) {
 	fetched := map[string]string{}
-	for _, c := range []*caller{etkeccPull, etkeccCI, mashRoles, mdadRoles} {
+	for _, c := range []*caller{etkeccPull, etkeccCI, mashRoles, mashUpdate, mdadRoles, mdadUpdate} {
 		for _, d := range c.drift {
 			content, ok := fetched[d.url]
 			if !ok {

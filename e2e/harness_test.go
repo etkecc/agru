@@ -140,10 +140,19 @@ func (p *project) read(rel string) string {
 func (p *project) run(extra ...string) runResult {
 	p.t.Helper()
 	args := make([]string, 0, len(p.caller.argv)+len(extra))
-	for _, arg := range p.caller.argv {
-		args = append(args, strings.ReplaceAll(arg, "{{dir}}", p.dir))
-	}
+	args = append(args, p.caller.argv...)
 	args = append(args, extra...)
+	return p.runArgs(args...)
+}
+
+// runArgs drives one explicit argv from the checkout, expanding {{dir}}, for recipes that split update and install.
+func (p *project) runArgs(args ...string) runResult {
+	p.t.Helper()
+	expanded := make([]string, len(args))
+	for i, arg := range args {
+		expanded[i] = strings.ReplaceAll(arg, "{{dir}}", p.dir)
+	}
+	args = expanded
 	cmd := exec.Command(agruPath, args...)
 	cmd.Dir = p.dir
 	cmd.Env = append(scratchEnv(), "HOME="+p.path("home"), "GIT_TERMINAL_PROMPT=0")
