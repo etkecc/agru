@@ -5,21 +5,21 @@
 class Agru < Formula
   desc "Fast, drop-in ansible-galaxy replacement for updating role requirements"
   homepage "https://github.com/etkecc/agru"
-  version "0.4.0"
+  version "0.4.1"
   license "AGPL-3.0-only"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/etkecc/agru/releases/download/v0.4.0/agru_Darwin_x86_64.tar.gz"
-      sha256 "22375d1f21202c7ddd83c423d8e31162260e3c7ede64c634477592a8a804527c"
+      url "https://github.com/etkecc/agru/releases/download/v0.4.1/agru_Darwin_x86_64.tar.gz"
+      sha256 "d15ea587ada2511372660e2a213813b6184da9af846e38f74ad0d50cf7143e0c"
 
       define_method(:install) do
         bin.install "agru"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/etkecc/agru/releases/download/v0.4.0/agru_Darwin_arm64.tar.gz"
-      sha256 "17f7acbddabbb56c6456545606a2cf771ea030b41d6f37585a79cc3ba85d818a"
+      url "https://github.com/etkecc/agru/releases/download/v0.4.1/agru_Darwin_arm64.tar.gz"
+      sha256 "636191edb8d0568a437798cb7271f1189c3e019bf5de875efcb195b0e1009583"
 
       define_method(:install) do
         bin.install "agru"
@@ -29,15 +29,15 @@ class Agru < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/etkecc/agru/releases/download/v0.4.0/agru_Linux_x86_64.tar.gz"
-      sha256 "5579a881adab8f065123effc0bcc46871955d37ef8d905c02eaf308537725757"
+      url "https://github.com/etkecc/agru/releases/download/v0.4.1/agru_Linux_x86_64.tar.gz"
+      sha256 "5d185c5742de42965e06fc640a526b67d4f072414ba8ee5dad5b02cb7d8946b7"
       define_method(:install) do
         bin.install "agru"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/etkecc/agru/releases/download/v0.4.0/agru_Linux_arm64.tar.gz"
-      sha256 "2ae3f4c3ee003e872ea912bd1c7003f83f31745f859185801944493df29baaa6"
+      url "https://github.com/etkecc/agru/releases/download/v0.4.1/agru_Linux_arm64.tar.gz"
+      sha256 "bab9ac7b8e22d1f468d1efce4188d8317ca16812a03622543ff18d22df45db56"
       define_method(:install) do
         bin.install "agru"
       end
