@@ -166,6 +166,13 @@ func TestIsInstalled(t *testing.T) {
 		}
 	})
 
+	t.Run("not installed for empty version (HEAD mode)", func(t *testing.T) {
+		entry := Entry{Name: "my-role", Version: ""}
+		if entry.IsInstalled(makeFS("my-role", "")) {
+			t.Error("IsInstalled() = true, want false for empty version (HEAD mode)")
+		}
+	})
+
 	t.Run("not installed for forced versions (master)", func(t *testing.T) {
 		entry := Entry{Name: "my-role", Version: "master"}
 		if entry.IsInstalled(makeFS("my-role", "master")) {

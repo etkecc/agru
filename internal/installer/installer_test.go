@@ -251,6 +251,62 @@ func TestInstallRoleCallsGitInOrder(t *testing.T) {
 	}
 }
 
+func TestInstallRoleWithoutVersionArchivesHEAD(t *testing.T) {
+	tmpDir := t.TempDir()
+	rolesPath := filepath.Join(tmpDir, "roles")
+	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	commitSHA := strings.Repeat("b", 40)
+	calledCmds := []string{}
+	inst := &Installer{
+		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
+			calledCmds = append(calledCmds, command)
+			if strings.HasPrefix(command, "git rev-parse HEAD") {
+				return commitSHA, nil
+			}
+			if strings.HasPrefix(command, "tar -xf") {
+				if err := os.MkdirAll(filepath.Join(rolesPath, "head-role", "meta"), 0o700); err != nil {
+					return "", err
+				}
+			}
+			return "", nil
+		}},
+		fsys:      os.DirFS(rolesPath),
+		rolesPath: rolesPath,
+		cleanup:   false,
+	}
+
+	entry := &models.Entry{}
+	entry.Name = "head-role"
+	entry.Src = "git+https://github.com/org/head-role.git"
+
+	ok, _, err := inst.installRole(entry)
+	if err != nil {
+		t.Fatalf("installRole() error = %v", err)
+	}
+	if !ok {
+		t.Error("installRole() = false, want true for new installation")
+	}
+
+	var cloneCmd, archiveCmd string
+	for _, command := range calledCmds {
+		if strings.HasPrefix(command, "git clone") {
+			cloneCmd = command
+		}
+		if strings.HasPrefix(command, "git archive") {
+			archiveCmd = command
+		}
+	}
+	if strings.Contains(cloneCmd, " -b ") {
+		t.Errorf("installRole() without version should not use -b flag, clone cmd: %q", cloneCmd)
+	}
+	if !strings.HasSuffix(archiveCmd, " HEAD") {
+		t.Errorf("installRole() without version should archive HEAD, archive cmd: %q", archiveCmd)
+	}
+}
+
 func TestInstallRoleAlreadyUpToDate(t *testing.T) {
 	commitSHA := "abc123def456abc123def456abc123def456abc12"
 

@@ -103,6 +103,9 @@ func (e *Entry) GenerateInstallInfo(commitSHA string) ([]byte, error) {
 
 // IsInstalled checks if that entry with that specific version is installed, fsys rooted at the roles directory.
 func (e *Entry) IsInstalled(fsys fs.FS) bool {
+	if e.Version == "" {
+		return false
+	}
 	_, err := fs.Stat(fsys, e.GetName())
 	if err != nil {
 		return false

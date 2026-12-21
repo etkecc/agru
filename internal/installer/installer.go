@@ -247,7 +247,7 @@ func (i *Installer) installRole(entry *models.Entry) (installed bool, log string
 	}
 
 	// create archive from the cloned source
-	archiveArgs := []string{"git", "archive", "--prefix=" + name + "/", "--output=" + tmpfile, entry.Version}
+	archiveArgs := []string{"git", "archive", "--prefix=" + name + "/", "--output=" + tmpfile, orHead(entry.Version)}
 	out, err := i.runner.RunArgs(archiveArgs, tmpdir)
 	if err != nil {
 		return false, logLine, fmt.Errorf("archiving repo: %w\n%s", err, out)
