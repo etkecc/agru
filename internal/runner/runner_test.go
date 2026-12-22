@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -25,12 +26,17 @@ func TestShellRunnerRunArgs(t *testing.T) {
 	})
 
 	t.Run("runs in specified directory", func(t *testing.T) {
-		out, err := r.RunArgs([]string{"pwd"}, "/tmp")
+		// GNU pwd prints the physical path, and macOS temp dirs sit behind a symlink.
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatalf("EvalSymlinks() error = %v", err)
+		}
+		out, err := r.RunArgs([]string{"pwd"}, dir)
 		if err != nil {
 			t.Fatalf("RunArgs() error = %v", err)
 		}
-		if out != "/tmp" {
-			t.Errorf("RunArgs() pwd = %q, want /tmp", out)
+		if out != dir {
+			t.Errorf("RunArgs() pwd = %q, want %q", out, dir)
 		}
 	})
 
