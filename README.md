@@ -138,6 +138,8 @@ Collection entries that agru cannot handle (Galaxy names, version ranges, non-gi
 extra keys like `source` or `signatures`) are skipped with a one-line notice and preserved
 verbatim on `-u`, exactly like roles with non-git sources.
 
+Git collections get their `namespace` and `name` from the repository's `galaxy.yml` or `MANIFEST.json`, so the repository basename can differ from the installed FQCN. A repository can contain one collection at its root or several collections in one-level-deep subdirectories; append a `#/path/to/collection/` fragment to `name:` to select a specific directory (or a namespace directory holding several collections).
+
 Transitive `dependencies` from a collection's `galaxy.yml` are not resolved: agru installs the
 collections your requirements file names, nothing more.
 

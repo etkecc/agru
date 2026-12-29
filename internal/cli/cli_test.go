@@ -335,3 +335,42 @@ collections:
 		t.Errorf("delete refused but removed the dir anyway: stat err = %v", err)
 	}
 }
+
+// Delete a collection by metadata FQCN when the repo basename differs.
+func TestRunDeleteCollectionByResolvedFQCN(t *testing.T) {
+	dir := t.TempDir()
+	collDir := filepath.Join(dir, "collections", "ansible_collections", "community", "library_inventory_filtering_v1")
+	if err := os.MkdirAll(collDir, 0o755); err != nil {
+		t.Fatalf("seeding collection dir: %v", err)
+	}
+	manifest := `{"collection_info":{"namespace":"community","name":"library_inventory_filtering_v1","version":"1.1.5"},"format":"1.0.0"}`
+	if err := os.WriteFile(filepath.Join(collDir, "MANIFEST.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("seeding collection manifest: %v", err)
+	}
+	fp := filepath.Join(dir, "requirements.yml")
+	content := `---
+collections:
+  - name: git+https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5
+`
+	if err := os.WriteFile(fp, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing requirements: %v", err)
+	}
+	fr := newFakeRunner()
+	cfg := config.Config{
+		RequirementsPath: fp,
+		RolesPath:        dir,
+		CollectionsPath:  filepath.Join(dir, "collections"),
+		DeleteName:       "community.library_inventory_filtering_v1",
+	}
+	if err := Run(&cfg, parser.New(fr), installer.New(fr, dir, filepath.Join(dir, "collections"), 0, true)); err != nil {
+		t.Fatalf("Run() delete error = %v", err)
+	}
+	if _, err := os.Stat(collDir); !os.IsNotExist(err) {
+		t.Errorf("delete mode left resolved collection dir on disk: stat err = %v", err)
+	}
+	if fr.called("git") {
+		t.Errorf("delete mode ran git: %v", fr.calls)
+	}
+}

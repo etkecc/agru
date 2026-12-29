@@ -41,13 +41,15 @@ type Progress struct {
 
 // Installer installs and manages Ansible roles and collections from a requirements.yml file.
 type Installer struct {
-	runner    runner.Runner
-	fsys      fs.FS
-	rolesPath string
-	collPath  string
-	collFS    fs.FS
-	limit     int
-	cleanup   bool
+	runner      runner.Runner
+	fsys        fs.FS
+	rolesPath   string
+	collPath    string
+	collFS      fs.FS
+	limit       int
+	cleanup     bool
+	collLocksMu sync.Mutex
+	collLocks   map[string]*sync.Mutex
 }
 
 // New creates a new Installer

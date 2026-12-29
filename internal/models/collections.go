@@ -13,12 +13,10 @@ import (
 
 // Unsupported-reason constants - exact, rendered everywhere.
 const (
-	ReasonGalaxySource   = "galaxy source, git only"
-	ReasonCustomSource   = "custom source, git only"
-	ReasonVersionRange   = "version range, exact pin required"
-	ReasonSubdirFragment = "subdirectory fragment unsupported"
-	ReasonExtraKeys      = "unsupported extra keys"
-	ReasonBadBasename    = "repo name is not namespace.collection"
+	ReasonGalaxySource = "galaxy source, git only"
+	ReasonCustomSource = "custom source, git only"
+	ReasonVersionRange = "version range, exact pin required"
+	ReasonExtraKeys    = "unsupported extra keys"
 )
 
 // ReasonUnsupportedType formats the unsupported-type reason.
@@ -33,9 +31,11 @@ type Collection struct {
 	Version string `yaml:"version,omitempty"` // exact version or empty
 	Type    string `yaml:"type,omitempty"`    // re-emitted only if present in source
 
-	fqcn        string     // cached ns.coll
-	ns          string     // namespace
-	coll        string     // collection name
+	fqcn        string     // cached metadata or basename-derived ns.coll
+	ns          string     // namespace hint from basename or metadata
+	coll        string     // collection name hint from basename or metadata
+	repoURL     string     // git URL without git+ prefix or fragment
+	fragment    string     // subdirectory fragment from the git URL, slash-separated
 	raw         *yaml.Node // verbatim re-emit for unsupported entries
 	unsupported string     // reason, empty = supported
 }
@@ -126,11 +126,6 @@ func (c *Collection) parseMapping(node *yaml.Node) {
 		c.raw = node
 		return
 	}
-	if strings.Contains(name, "#") {
-		c.unsupported = ReasonSubdirFragment
-		c.raw = node
-		return
-	}
 	if typeStr != "" && typeStr != "git" {
 		c.unsupported = ReasonUnsupportedType(typeStr)
 		c.raw = node
@@ -145,27 +140,30 @@ func (c *Collection) parseMapping(node *yaml.Node) {
 	c.initSupported()
 }
 
-// initSupported derives ns, coll, fqcn from the git URL basename.
+// initSupported splits the git URL and derives an optional basename identity hint.
 func (c *Collection) initSupported() {
-	repoURL := strings.TrimPrefix(c.Name, "git+")
+	raw := strings.TrimPrefix(c.Name, "git+")
+	repoURL, fragment, _ := strings.Cut(raw, "#")
+	c.repoURL = repoURL
+	c.fragment = strings.Trim(fragment, "/")
+	c.initBasenameHint(repoURL)
+}
+
+// initBasenameHint derives ns, coll, fqcn from the git URL basename when it looks like ns.coll.
+func (c *Collection) initBasenameHint(repoURL string) {
 	base := path.Base(repoURL)
 	base = strings.TrimSuffix(base, ".git")
 
-	parts := strings.SplitN(base, ".", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		c.unsupported = ReasonBadBasename
+	ns, name, ok := strings.Cut(base, ".")
+	if !ok || !IsValidIdentifier(ns) || !IsValidIdentifier(name) {
 		return
 	}
-	if !isValidIdentifier(parts[0]) || !isValidIdentifier(parts[1]) {
-		c.unsupported = ReasonBadBasename
-		return
-	}
-	c.ns = parts[0]
-	c.coll = parts[1]
-	c.fqcn = parts[0] + "." + parts[1]
+	c.ns = ns
+	c.coll = name
+	c.fqcn = ns + "." + name
 }
 
-// GetFQCN returns the fully qualified collection name.
+// GetFQCN returns the metadata name when known, otherwise the basename hint or repo URL.
 func (c *Collection) GetFQCN() string {
 	if c.fqcn != "" {
 		return c.fqcn
@@ -184,9 +182,23 @@ func (c *Collection) Namespace() string { return c.ns }
 // CollectionName returns the collection name (without namespace).
 func (c *Collection) CollectionName() string { return c.coll }
 
-// GetRepoURL returns the git URL without the git+ prefix.
+// GetRepoURL returns the git URL without the git+ prefix or subdirectory fragment.
 func (c *Collection) GetRepoURL() string {
-	return strings.TrimPrefix(c.Name, "git+")
+	if c.repoURL != "" {
+		return c.repoURL
+	}
+	raw := strings.TrimPrefix(c.Name, "git+")
+	repoURL, _, _ := strings.Cut(raw, "#")
+	return repoURL
+}
+
+// GetFragment returns the slash-separated subdirectory fragment from the git URL.
+func (c *Collection) GetFragment() string {
+	if c.fragment != "" {
+		return c.fragment
+	}
+	_, fragment, _ := strings.Cut(c.Name, "#")
+	return strings.Trim(fragment, "/")
 }
 
 // GetPath returns the filesystem path under collectionsPath.
@@ -199,8 +211,8 @@ func (c *Collection) GetPath(collectionsPath string) string {
 
 // IsInstalled checks if the collection is installed at the given version.
 func (c *Collection) IsInstalled(fsys fs.FS) bool {
-	if c.Version == "" {
-		return false // HEAD mode, forced reinstall
+	if c.Version == "" || c.ns == "" || c.coll == "" {
+		return false // HEAD mode is forced reinstall; missing identity cannot be installed
 	}
 	rel := path.Join("ansible_collections", c.ns, c.coll, "MANIFEST.json")
 	data, err := fs.ReadFile(fsys, rel)
@@ -209,6 +221,10 @@ func (c *Collection) IsInstalled(fsys fs.FS) bool {
 	}
 	info, err := ParseManifest(data)
 	if err != nil {
+		return false
+	}
+	ns, name := MetadataIdentity(info)
+	if ns != c.ns || name != c.coll {
 		return false
 	}
 	ver, ok := info["version"].(string)
@@ -220,6 +236,9 @@ func (c *Collection) IsInstalled(fsys fs.FS) bool {
 
 // GetInstalledVersion returns the installed version from MANIFEST.json.
 func (c *Collection) GetInstalledVersion(fsys fs.FS) string {
+	if c.ns == "" || c.coll == "" {
+		return ""
+	}
 	rel := path.Join("ansible_collections", c.ns, c.coll, "MANIFEST.json")
 	data, err := fs.ReadFile(fsys, rel)
 	if err != nil {
@@ -233,18 +252,23 @@ func (c *Collection) GetInstalledVersion(fsys fs.FS) string {
 	return ver
 }
 
-// GenerateManifest creates MANIFEST.json bytes from a galaxy.yml map, replacing version with the pinned one.
+// GenerateManifest creates MANIFEST.json bytes from collection metadata, using metadata identity as canonical.
 func (c *Collection) GenerateManifest(galaxy map[string]any) ([]byte, error) {
+	ns, name := MetadataIdentity(galaxy)
+	if ns == "" {
+		ns = c.ns
+	}
+	if name == "" {
+		name = c.coll
+	}
 	version := c.Version
 	if version == "" {
-		if v, ok := galaxy["version"].(string); ok && v != "" {
-			version = v
-		}
+		version = MetadataVersion(galaxy)
 	}
 
 	info := map[string]any{
-		"namespace": c.ns,
-		"name":      c.coll,
+		"namespace": ns,
+		"name":      name,
 		"version":   version,
 	}
 	copyGalaxyFields(galaxy, info)
@@ -261,7 +285,7 @@ func copyGalaxyFields(galaxy, info map[string]any) {
 	if ci, ok := galaxy["collection_info"]; ok {
 		if m, ok := ci.(map[string]any); ok {
 			for k, v := range m {
-				if k != "version" {
+				if k != "namespace" && k != "name" && k != "version" {
 					info[k] = v
 				}
 			}
@@ -289,21 +313,29 @@ func ParseManifest(data []byte) (map[string]any, error) {
 	return doc.Info, nil
 }
 
-// Sort sorts collections by FQCN.
+// requirementKey identifies a requirements entry, including a distinct subdirectory fragment.
+func (c *Collection) requirementKey() string {
+	if fragment := c.GetFragment(); fragment != "" {
+		return c.GetRepoURL() + "#" + fragment
+	}
+	return c.GetFQCN()
+}
+
+// Sort sorts collections by requirement identity.
 func (c Collections) Sort() {
 	sort.Slice(c, func(i, j int) bool {
-		return c[i].GetFQCN() < c[j].GetFQCN()
+		return c[i].requirementKey() < c[j].requirementKey()
 	})
 }
 
-// Deduplicate removes duplicate entries by FQCN, keeping the first occurrence.
+// Deduplicate removes duplicate requirements entries, keeping the first occurrence.
 func (c Collections) Deduplicate() Collections {
 	seen := make(map[string]bool)
 	result := make(Collections, 0, len(c))
 	for _, col := range c {
-		fqcn := col.GetFQCN()
-		if !seen[fqcn] {
-			seen[fqcn] = true
+		key := col.requirementKey()
+		if !seen[key] {
+			seen[key] = true
 			result = append(result, col)
 		}
 	}
@@ -328,17 +360,4 @@ func isRangeVersion(v string) bool {
 		return true
 	}
 	return strings.ContainsAny(v, "><,*!|~")
-}
-
-// isValidIdentifier checks that a string matches [a-zA-Z0-9_]+.
-func isValidIdentifier(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
-			return false
-		}
-	}
-	return true
 }

@@ -82,11 +82,6 @@ func TestCollectionUnsupportedReasons(t *testing.T) {
 			reason: ReasonGalaxySource,
 		},
 		{
-			name:   "subdirectory fragment",
-			yaml:   "- name: git+https://github.com/org/ns.coll#/subdir\n",
-			reason: ReasonSubdirFragment,
-		},
-		{
 			name:   "unsupported type",
 			yaml:   "- name: git+https://github.com/org/ns.coll\n  type: url\n",
 			reason: ReasonUnsupportedType("url"),
@@ -116,16 +111,6 @@ func TestCollectionUnsupportedReasons(t *testing.T) {
 			yaml:   "- name: git+https://github.com/org/ns.coll\n  version: \"*\"\n",
 			reason: ReasonVersionRange,
 		},
-		{
-			name:   "bad basename (no dot)",
-			yaml:   "- name: git+https://github.com/org/badname\n  version: 1.0.0\n",
-			reason: ReasonBadBasename,
-		},
-		{
-			name:   "bad basename (empty ns)",
-			yaml:   "- name: git+https://github.com/org/.coll\n  version: 1.0.0\n",
-			reason: ReasonBadBasename,
-		},
 	}
 
 	for _, tt := range tests {
@@ -144,8 +129,8 @@ func TestCollectionUnsupportedReasons(t *testing.T) {
 	}
 }
 
-func TestCollectionHostileBasename(t *testing.T) {
-	// ns..git would normalize upward on join; should be caught as unsupported
+func TestCollectionUnusualBasenameUsesMetadataIdentity(t *testing.T) {
+	// basename is no longer an identity or path source, so unusual names stay supported
 	content := "- name: git+https://x/ns..git\n  version: 1.0.0\n"
 	var colls Collections
 	if err := yaml.Unmarshal([]byte(content), &colls); err != nil {
@@ -154,8 +139,39 @@ func TestCollectionHostileBasename(t *testing.T) {
 	if len(colls) != 1 {
 		t.Fatalf("got %d collections, want 1", len(colls))
 	}
-	if colls[0].Unsupported() != ReasonBadBasename {
-		t.Errorf("unsupported=%q, want %q (traversal guard)", colls[0].Unsupported(), ReasonBadBasename)
+	if colls[0].Unsupported() != "" {
+		t.Errorf("unsupported=%q, want empty", colls[0].Unsupported())
+	}
+	if colls[0].GetPath("/collections") != "" {
+		t.Errorf("GetPath() should be empty without a basename hint, got %q", colls[0].GetPath("/collections"))
+	}
+}
+
+func TestCollectionFragmentAndRepoURL(t *testing.T) {
+	content := "- name: git+https://github.com/org/repo.git#/namespace/collectionA/\n  version: 1.0.0\n"
+	var colls Collections
+	if err := yaml.Unmarshal([]byte(content), &colls); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+	if colls[0].Unsupported() != "" {
+		t.Fatalf("unsupported=%q, want empty", colls[0].Unsupported())
+	}
+	if got := colls[0].GetRepoURL(); got != "https://github.com/org/repo.git" {
+		t.Errorf("GetRepoURL()=%q, want https://github.com/org/repo.git", got)
+	}
+	if got := colls[0].GetFragment(); got != "namespace/collectionA" {
+		t.Errorf("GetFragment()=%q, want namespace/collectionA", got)
+	}
+}
+
+func TestCollectionArbitraryBasenameSupported(t *testing.T) {
+	content := "- name: git+https://github.com/org/repo_name.git\n  version: 1.0.0\n"
+	var colls Collections
+	if err := yaml.Unmarshal([]byte(content), &colls); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+	if colls[0].Unsupported() != "" {
+		t.Errorf("unsupported=%q, want empty for arbitrary repo basename", colls[0].Unsupported())
 	}
 }
 
@@ -177,6 +193,15 @@ func TestCollectionIsInstalled(t *testing.T) {
 	}
 	if !c.IsInstalled(fsys) {
 		t.Error("IsInstalled() = false, want true for matching version")
+	}
+
+	// Wrong manifest identity -> not installed
+	badIdentity := `{"collection_info": {"namespace": "other", "name": "coll", "version": "3.13.0"}, "format": "1.0.0"}`
+	badFS := fstest.MapFS{
+		"ansible_collections/community/docker/MANIFEST.json": &fstest.MapFile{Data: []byte(badIdentity)},
+	}
+	if c.IsInstalled(badFS) {
+		t.Error("IsInstalled() = true, want false for mismatched manifest identity")
 	}
 
 	// Wrong version -> not installed
@@ -364,5 +389,65 @@ func TestEntryUnsupported(t *testing.T) {
 	e2 := &Entry{}
 	if e2.Unsupported() != "" {
 		t.Errorf("Unsupported()=%q, want empty", e2.Unsupported())
+	}
+}
+
+func TestGenerateManifestUsesMetadataIdentity(t *testing.T) {
+	c := &Collection{ns: "community", coll: "library_inventory_filtering", fqcn: "community.library_inventory_filtering", Version: "1.1.5"}
+	galaxy := map[string]any{
+		"namespace": "community",
+		"name":      "library_inventory_filtering_v1",
+		"version":   "1.1.5",
+		"authors":   []string{"Felix"},
+	}
+	data, err := c.GenerateManifest(galaxy)
+	if err != nil {
+		t.Fatalf("GenerateManifest error: %v", err)
+	}
+	info, err := ParseManifest(data)
+	if err != nil {
+		t.Fatalf("ParseManifest error: %v", err)
+	}
+	if info["namespace"] != "community" || info["name"] != "library_inventory_filtering_v1" {
+		t.Errorf("manifest identity = %v/%v, want community/library_inventory_filtering_v1", info["namespace"], info["name"])
+	}
+	if info["version"] != "1.1.5" {
+		t.Errorf("manifest version = %v, want 1.1.5", info["version"])
+	}
+}
+
+func TestGenerateManifestFromCollectionInfoMetadata(t *testing.T) {
+	c := &Collection{Version: "2.0.0"}
+	meta := map[string]any{"collection_info": map[string]any{
+		"namespace": "community",
+		"name":      "from_manifest",
+		"version":   "1.0.0",
+		"authors":   []string{"someone"},
+	}}
+	data, err := c.GenerateManifest(meta)
+	if err != nil {
+		t.Fatalf("GenerateManifest error: %v", err)
+	}
+	info, err := ParseManifest(data)
+	if err != nil {
+		t.Fatalf("ParseManifest error: %v", err)
+	}
+	if info["namespace"] != "community" || info["name"] != "from_manifest" || info["version"] != "2.0.0" {
+		t.Errorf("manifest identity = %v/%v@%v, want community/from_manifest@2.0.0", info["namespace"], info["name"], info["version"])
+	}
+	if _, ok := info["authors"]; !ok {
+		t.Errorf("manifest lost authors: %v", info)
+	}
+}
+
+func TestSplitFQCN(t *testing.T) {
+	ns, name, ok := SplitFQCN("community.library_inventory_filtering_v1")
+	if !ok || ns != "community" || name != "library_inventory_filtering_v1" {
+		t.Errorf("SplitFQCN() = %q, %q, %v", ns, name, ok)
+	}
+	for _, bad := range []string{"community", "community..docker", "../x", "community.docker.extra", "community-docker"} {
+		if _, _, ok := SplitFQCN(bad); ok {
+			t.Errorf("SplitFQCN(%q) ok = true, want false", bad)
+		}
 	}
 }

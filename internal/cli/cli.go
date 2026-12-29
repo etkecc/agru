@@ -3,6 +3,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
@@ -27,7 +28,7 @@ func Run(cfg *config.Config, p *parser.Parser, inst *installer.Installer) error 
 	case cfg.ListInstalled:
 		return runList(inst, merged, mergedColls)
 	case cfg.DeleteName != "":
-		return runDelete(cfg, merged, mergedColls)
+		return runDelete(cfg, merged)
 	case cfg.UpdateFile:
 		// on -u -i we stop if the update failed, which would otherwise install unreproducible versions.
 		if err := runUpdate(cfg, p, files); err != nil {
@@ -58,13 +59,13 @@ func runList(inst *installer.Installer, merged models.File, mergedColls models.C
 	// List installed collections
 	installedColls := inst.GetInstalledCollections(mergedColls)
 	for _, c := range installedColls {
-		utils.Log(c.GetFQCN(), c.GetInstalledVersion(inst.CollFS()))
+		utils.Log(c.GetFQCN(), c.Version)
 	}
 	return nil
 }
 
 // runDelete removes one role or collection directory by name.
-func runDelete(cfg *config.Config, merged models.File, mergedColls models.Collections) error {
+func runDelete(cfg *config.Config, merged models.File) error {
 	// Roles first (win on collision)
 	for _, entry := range merged {
 		if entry.GetName() != cfg.DeleteName {
@@ -81,20 +82,17 @@ func runDelete(cfg *config.Config, merged models.File, mergedColls models.Collec
 		}
 		return nil
 	}
-	// Then collections
-	for _, c := range mergedColls {
-		if c.GetFQCN() != cfg.DeleteName {
-			continue
-		}
+	// Collections use metadata-driven FQCNs, so delete directly from the installed layout.
+	if ns, name, ok := models.SplitFQCN(cfg.DeleteName); ok {
+		c := models.NewResolvedCollection(ns, name, "")
 		target := c.GetPath(cfg.CollectionsPath)
-		if target == "" {
-			continue
+		if _, err := os.Lstat(target); err == nil {
+			if err := installer.RemoveCollectionDir(target); err != nil {
+				utils.Error(err)
+				return err
+			}
+			return nil
 		}
-		if err := installer.RemoveCollectionDir(target); err != nil {
-			utils.Error(err)
-			return err
-		}
-		return nil
 	}
 	err := fmt.Errorf("%q is not in the requirements files", cfg.DeleteName)
 	utils.Error(err)

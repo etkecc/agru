@@ -125,7 +125,7 @@ func (p *Parser) UpdateFile(entries models.File, colls models.Collections, extra
 	for _, col := range colls {
 		items = append(items, checkItem{
 			display: col.GetFQCN(),
-			src:     col.Name,
+			src:     col.GetRepoURL(),
 			version: col.Version,
 			notice:  col.Unsupported(),
 			setVer:  func(v string) { col.Version = v },
@@ -279,11 +279,11 @@ func (p *Parser) getNewVersion(src, version string) (string, error) {
 	}
 
 	// not a git repo
-	if !models.IsGitURL(src) {
+	if !models.IsGitURL(src) && !strings.HasPrefix(src, "file://") && !strings.HasPrefix(src, "git://") {
 		return "", nil
 	}
 
-	repo := strings.Replace(src, "git+https", "https", 1)
+	repo := strings.TrimPrefix(src, "git+")
 	if err := models.ValidateGitArg(repo); err != nil {
 		return "", fmt.Errorf("invalid role repo URL %q: %w", repo, err)
 	}

@@ -6,9 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/etkecc/agru/internal/models"
 )
@@ -16,111 +15,199 @@ import (
 // installMarkerName is the file agru drops into a collection dir while it is being replaced.
 const installMarkerName = ".agru-install-marker"
 
-// installCollection executes a single collection install inside the workpool goroutine.
+// collectionInstallResult reports the outcome for one collection discovered in a repo.
+type collectionInstallResult struct {
+	FQCN       string
+	OldVersion string
+	Installed  bool
+	Err        error
+}
+
+// installCollection executes a single collection requirement install inside the workpool goroutine.
 func (i *Installer) installCollection(entry *models.Collection, mu *sync.Mutex, changes *models.UpdatedItems, errs *[]error, progress chan<- Progress) {
-	fqcn := entry.GetFQCN()
+	display := entry.GetFQCN()
 	if progress != nil {
-		progress <- Progress{Name: fqcn, Version: entry.Version, Status: "active"}
+		progress <- Progress{Name: display, Version: entry.Version, Status: "active"}
 	}
 
-	// Check if already installed at this version
-	if entry.IsInstalled(i.collFS) {
+	if entry.GetFragment() == "" && entry.Namespace() != "" && entry.IsInstalled(i.collFS) {
 		if progress != nil {
 			mu.Lock()
-			progress <- Progress{Name: fqcn, Version: entry.Version, Status: "skipped"}
+			progress <- Progress{Name: display, Version: entry.Version, Status: "skipped"}
 			mu.Unlock()
 		}
 		return
 	}
 
-	oldVersion := entry.GetInstalledVersion(i.collFS)
-	logLine, err := i.installCollectionFiles(entry)
+	results, logLine, err := i.installCollectionFiles(entry)
 	mu.Lock()
 	defer mu.Unlock()
 	if err != nil {
-		*errs = append(*errs, fmt.Errorf("installing collection %s@%s: %w", fqcn, entry.Version, err))
+		*errs = append(*errs, fmt.Errorf("installing collection %s@%s: %w", display, entry.Version, err))
 		if progress != nil {
-			progress <- Progress{Name: fqcn, Version: entry.Version, Status: "error", Log: logLine, Err: err}
+			progress <- Progress{Name: display, Version: entry.Version, Status: "error", Log: logLine, Err: err}
 		}
 		return
 	}
 
-	version := entry.Version
-	if version == "" {
-		version = "HEAD"
+	changeVersion := entry.Version
+	if changeVersion == "" {
+		changeVersion = "HEAD"
 	}
-	if !ignoredVersions[version] {
-		*changes = changes.Add(fqcn, oldVersion, version)
-	}
-	if progress != nil {
-		progress <- Progress{Name: fqcn, Version: entry.Version, OldVersion: oldVersion, Status: "done", Log: logLine}
+	for _, res := range results {
+		if res.Err != nil {
+			i.recordCollectionError(res, entry.Version, logLine, errs, progress)
+			continue
+		}
+		if res.Installed && !ignoredVersions[changeVersion] {
+			*changes = changes.Add(res.FQCN, res.OldVersion, changeVersion)
+		}
+		i.recordCollectionResult(res, entry.Version, logLine, progress)
 	}
 }
 
-// installCollectionFiles clones a collection repo, validates galaxy.yml, and extracts into collections path.
-func (i *Installer) installCollectionFiles(entry *models.Collection) (string, error) {
-	fqcn := entry.GetFQCN()
-	repoURL := entry.GetRepoURL()
-	target := entry.GetPath(i.collPath)
-	if target == "" {
-		return "", fmt.Errorf("cannot determine install path for unsupported collection %s", fqcn)
+// recordCollectionError appends one discovered collection install error and emits its progress.
+func (i *Installer) recordCollectionError(res *collectionInstallResult, version, logLine string, errs *[]error, progress chan<- Progress) {
+	*errs = append(*errs, fmt.Errorf("installing collection %s@%s: %w", res.FQCN, version, res.Err))
+	if progress != nil {
+		progress <- Progress{Name: res.FQCN, Version: version, Status: "error", Log: logLine, Err: res.Err}
 	}
+}
 
-	// Validate URL and version: no spaces, no leading dash (RCE guard).
+// recordCollectionResult emits done or skipped progress for one discovered collection.
+func (i *Installer) recordCollectionResult(res *collectionInstallResult, version, logLine string, progress chan<- Progress) {
+	if progress == nil {
+		return
+	}
+	if res.Installed {
+		progress <- Progress{Name: res.FQCN, Version: version, OldVersion: res.OldVersion, Status: "done", Log: logLine}
+		return
+	}
+	progress <- Progress{Name: res.FQCN, Version: version, Status: "skipped"}
+}
+
+// installCollectionFiles clones a collection repo, discovers collections, and extracts each into collections path.
+func (i *Installer) installCollectionFiles(entry *models.Collection) ([]*collectionInstallResult, string, error) {
+	display := entry.GetFQCN()
+	repoURL := entry.GetRepoURL()
 	if err := models.ValidateGitArg(repoURL); err != nil {
-		return "", fmt.Errorf("invalid collection repo URL %q: %w", repoURL, err)
+		return nil, "", fmt.Errorf("invalid collection repo URL %q: %w", repoURL, err)
 	}
 	if entry.Version != "" {
 		if err := models.ValidateGitArg(entry.Version); err != nil {
-			return "", fmt.Errorf("invalid collection version %q: %w", entry.Version, err)
+			return nil, "", fmt.Errorf("invalid collection version %q: %w", entry.Version, err)
 		}
 	}
 
-	tmpdir, err := os.MkdirTemp("", "agru-coll-"+fqcn+"-*")
+	tmpdir, err := os.MkdirTemp("", "agru-coll-*")
 	if err != nil {
-		return "", fmt.Errorf("creating tmp dir: %w", err)
+		return nil, "", fmt.Errorf("creating tmp dir: %w", err)
 	}
 	tmpfile := tmpdir + ".tar"
 	if i.cleanup {
 		defer i.cleanupCollection(tmpdir, tmpfile)
 	}
 
-	logLine := fmt.Sprintf("[%s] cloning %s @ %s", fqcn, repoURL, orHead(entry.Version))
-	cloneArgs := collectionCloneArgs(repoURL, entry.Version, tmpdir)
-	out, err := i.runCloneArgs(cloneArgs, 0)
-	if err != nil {
-		return logLine, fmt.Errorf("cloning repo: %w\n%s", err, out)
+	logLine := fmt.Sprintf("[%s] cloning %s @ %s", display, repoURL, orHead(entry.Version))
+	if err := i.cloneCollectionRepo(entry, repoURL, tmpdir); err != nil {
+		return nil, logLine, err
 	}
-
 	if err := verifyRoleTree(tmpdir); err != nil {
-		return logLine, fmt.Errorf("unsafe collection content: %w", err)
+		return nil, logLine, fmt.Errorf("unsafe collection content: %w", err)
 	}
 
-	// Read and validate galaxy.yml
-	galaxy, err := i.readGalaxy(tmpdir)
+	metas, err := i.discoverCollections(tmpdir, entry.GetFragment())
 	if err != nil {
-		return logLine, err
+		return nil, logLine, err
+	}
+	results := make([]*collectionInstallResult, 0, len(metas))
+	for _, meta := range metas {
+		if err := os.Remove(tmpfile); err != nil && !os.IsNotExist(err) {
+			res := &collectionInstallResult{FQCN: meta.fqcn(), Err: fmt.Errorf("removing temp archive: %w", err)}
+			results = append(results, res)
+			continue
+		}
+		results = append(results, i.installDiscovered(entry, meta, tmpdir, tmpfile))
+	}
+	return results, logLine, nil
+}
+
+// cloneCollectionRepo clones a collection repo and checks out a pinned commit when needed.
+func (i *Installer) cloneCollectionRepo(entry *models.Collection, repoURL, tmpdir string) error {
+	out, err := i.runCloneArgs(collectionCloneArgs(repoURL, entry.Version, tmpdir), 0)
+	if err != nil {
+		return fmt.Errorf("cloning repo: %w\n%s", err, out)
+	}
+	// >=40 clones check out the default branch; switch to the pinned ref so identity and checks match git archive.
+	if len(entry.Version) >= 40 {
+		out, err = i.runner.RunArgs([]string{"git", "checkout", "-q", entry.Version}, tmpdir)
+		if err != nil {
+			return fmt.Errorf("checking out pinned version: %w\n%s", err, out)
+		}
+	}
+	return nil
+}
+
+// installDiscovered installs one metadata-discovered collection from the cloned repo.
+func (i *Installer) installDiscovered(entry *models.Collection, meta *collectionMeta, cloneDir, tmpfile string) *collectionInstallResult {
+	unlock := i.lockCollectionTarget(meta.fqcn())
+	defer unlock()
+	res := &collectionInstallResult{FQCN: meta.fqcn()}
+	target := path.Join(i.collPath, "ansible_collections", meta.Namespace, meta.Name)
+	installed := models.NewResolvedCollection(meta.Namespace, meta.Name, entry.Version)
+	res.OldVersion = installed.GetInstalledVersion(i.collFS)
+	if entry.Version != "" && res.OldVersion == entry.Version {
+		return res
 	}
 
-	if err := i.validateGalaxyNamespace(galaxy, entry); err != nil {
-		return logLine, err
+	if meta.Subdir != "" {
+		sourceDir := filepath.Join(cloneDir, filepath.FromSlash(meta.Subdir))
+		if err := verifyRoleTree(sourceDir); err != nil {
+			res.Err = fmt.Errorf("unsafe collection content: %w", err)
+			return res
+		}
 	}
 
-	// Archive and extract into target
-	if err := i.archiveAndExtract(entry, galaxy, tmpdir, tmpfile, target); err != nil {
-		return logLine, err
+	archiveRef := orHead(entry.Version)
+	if meta.Subdir != "" {
+		archiveRef += ":" + meta.Subdir
 	}
+	archiveArgs := []string{"git", "archive", "--output=" + tmpfile, archiveRef}
+	if _, err := i.runner.RunArgs(archiveArgs, cloneDir); err != nil {
+		res.Err = fmt.Errorf("archiving repo: %w", err)
+		return res
+	}
+	if err := i.extractCollection(entry, meta, target, tmpfile); err != nil {
+		res.Err = err
+		return res
+	}
+	res.Installed = true
+	return res
+}
 
-	return logLine, nil
+// lockCollectionTarget serializes installs resolving to the same canonical FQCN.
+func (i *Installer) lockCollectionTarget(fqcn string) func() {
+	i.collLocksMu.Lock()
+	if i.collLocks == nil {
+		i.collLocks = make(map[string]*sync.Mutex)
+	}
+	lock, ok := i.collLocks[fqcn]
+	if !ok {
+		lock = &sync.Mutex{}
+		i.collLocks[fqcn] = lock
+	}
+	i.collLocksMu.Unlock()
+	lock.Lock()
+	return lock.Unlock
 }
 
 // writeCollectionManifest replaces MANIFEST.json in target with the generated manifest.
-func (i *Installer) writeCollectionManifest(entry *models.Collection, galaxy map[string]any, target string) error {
+func (i *Installer) writeCollectionManifest(entry *models.Collection, meta map[string]any, target string) error {
 	manifestPath := path.Join(target, "MANIFEST.json")
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing existing MANIFEST.json: %w", err)
 	}
-	manifestData, err := entry.GenerateManifest(galaxy)
+	manifestData, err := entry.GenerateManifest(meta)
 	if err != nil {
 		return fmt.Errorf("generating manifest: %w", err)
 	}
@@ -130,47 +217,8 @@ func (i *Installer) writeCollectionManifest(entry *models.Collection, galaxy map
 	return nil
 }
 
-// archiveAndExtract creates a git archive of the clone and extracts it into the target dir.
-func (i *Installer) archiveAndExtract(entry *models.Collection, galaxy map[string]any, tmpdir, tmpfile, target string) error {
-	archiveRef := entry.Version
-	if archiveRef == "" {
-		archiveRef = "HEAD"
-	}
-	archiveArgs := []string{"git", "archive", "--output=" + tmpfile, archiveRef}
-	if _, err := i.runner.RunArgs(archiveArgs, tmpdir); err != nil {
-		return fmt.Errorf("archiving repo: %w", err)
-	}
-	return i.extractCollection(entry, galaxy, target, tmpfile)
-}
-
-// readGalaxy reads and parses galaxy.yml from the cloned repo.
-func (i *Installer) readGalaxy(tmpdir string) (map[string]any, error) {
-	data, err := os.ReadFile(path.Join(tmpdir, "galaxy.yml"))
-	if err != nil {
-		return nil, fmt.Errorf("not an ansible collection repository (galaxy.yml missing)")
-	}
-	var galaxy map[string]any
-	if err := yaml.Unmarshal(data, &galaxy); err != nil {
-		return nil, fmt.Errorf("parsing galaxy.yml: %w", err)
-	}
-	return galaxy, nil
-}
-
-// validateGalaxyNamespace checks that galaxy.yml ns/name matches the expected collection name.
-func (i *Installer) validateGalaxyNamespace(galaxy map[string]any, entry *models.Collection) error {
-	ns, _ := galaxy["namespace"].(string) //nolint:errcheck // empty on type mismatch; caught by comparison below
-	cn, _ := galaxy["name"].(string)      //nolint:errcheck // empty on type mismatch; caught by comparison below
-	if ns != entry.Namespace() || cn != entry.CollectionName() {
-		return fmt.Errorf(
-			"galaxy.yml namespace.name (%s.%s) does not match repository name (%s)",
-			ns, cn, entry.GetFQCN(),
-		)
-	}
-	return nil
-}
-
 // extractCollection replaces an installed collection with the archive, marked as agru's while it runs.
-func (i *Installer) extractCollection(entry *models.Collection, galaxy map[string]any, target, tmpfile string) error {
+func (i *Installer) extractCollection(entry *models.Collection, meta *collectionMeta, target, tmpfile string) error {
 	if err := RemoveCollectionDir(target); err != nil {
 		return err
 	}
@@ -181,16 +229,14 @@ func (i *Installer) extractCollection(entry *models.Collection, galaxy map[strin
 		return fmt.Errorf("creating target dir: %w", err)
 	}
 	marker := path.Join(target, installMarkerName)
-	// marker first: an interrupted install stays replaceable, and a manifest here would read as installed
-	if err := os.WriteFile(marker, []byte(entry.GetFQCN()), 0o600); err != nil {
+	if err := os.WriteFile(marker, []byte(meta.fqcn()), 0o600); err != nil {
 		return fmt.Errorf("writing install marker: %w", err)
 	}
 	tarArgs := []string{"tar", "-xf", tmpfile}
 	if _, err := i.runner.RunArgs(tarArgs, target); err != nil {
 		return fmt.Errorf("extracting archive: %w", err)
 	}
-	// manifest after the tree is in place, so a half-extracted dir never claims to be installed
-	if err := i.writeCollectionManifest(entry, galaxy, target); err != nil {
+	if err := i.writeCollectionManifest(entry, meta.Meta, target); err != nil {
 		return err
 	}
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
@@ -202,17 +248,6 @@ func (i *Installer) extractCollection(entry *models.Collection, galaxy map[strin
 // CollFS returns the filesystem used for reading collection metadata.
 func (i *Installer) CollFS() fs.FS {
 	return i.collFS
-}
-
-// GetInstalledCollections returns collections whose GetInstalledVersion returns a non-empty version.
-func (i *Installer) GetInstalledCollections(colls models.Collections) models.Collections {
-	installed := make(models.Collections, 0, len(colls))
-	for _, c := range colls {
-		if c.GetInstalledVersion(i.collFS) != "" {
-			installed = append(installed, c)
-		}
-	}
-	return installed
 }
 
 // bootstrapCollections creates the collections path if it doesn't exist.

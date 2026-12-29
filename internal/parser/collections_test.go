@@ -415,7 +415,7 @@ func TestMergeAllCollections(t *testing.T) {
 	}
 }
 
-func TestHostileBasenameEmitsNotice(t *testing.T) {
+func TestUnusualBasenameIsSupported(t *testing.T) {
 	content := `---
 collections:
   - name: git+https://x/ns..git
@@ -432,7 +432,97 @@ collections:
 	if len(colls) != 1 {
 		t.Fatalf("colls len = %d, want 1", len(colls))
 	}
-	if colls[0].Unsupported() != models.ReasonBadBasename {
-		t.Errorf("unsupported = %q, want %q", colls[0].Unsupported(), models.ReasonBadBasename)
+	if colls[0].Unsupported() != "" {
+		t.Errorf("unsupported = %q, want empty", colls[0].Unsupported())
+	}
+}
+
+func TestUpdateFileCollectionFragmentStripsFragmentForLsRemote(t *testing.T) {
+	fr := newFakeRunner()
+	repo := "https://github.com/org/repo.git"
+	fr.outputs["git ls-remote -tq --sort=-version:refname "+repo] = "abc\trefs/tags/2.0.0"
+	content := `---
+collections:
+  - name: git+` + repo + `#/namespace/collectionA/
+    version: 1.0.0
+`
+	path := writeTemp(t, content)
+	p := New(fr)
+	_, _, colls, extras, mapForm, err := p.ParseFile(path)
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+	if err := p.UpdateFile(nil, colls, extras, mapForm, path, nil); err != nil {
+		t.Fatalf("UpdateFile() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading updated file: %v", err)
+	}
+	out := string(data)
+	if !strings.Contains(out, "version: 2.0.0") {
+		t.Errorf("UpdateFile() did not bump fragment collection: %s", out)
+	}
+	if !strings.Contains(out, "#/namespace/collectionA/") {
+		t.Errorf("UpdateFile() lost fragment: %s", out)
+	}
+}
+
+func TestParseFileKeepsDistinctFragmentsFromSameRepo(t *testing.T) {
+	content := `---
+collections:
+  - name: git+https://github.com/org/community.repo.git#/collA/
+    version: 1.0.0
+  - name: git+https://github.com/org/community.repo.git#/collB/
+    version: 1.0.0
+`
+	path := writeTemp(t, content)
+	p := New(newFakeRunner())
+	_, _, colls, extras, mapForm, err := p.ParseFile(path)
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+	if len(colls) != 2 {
+		t.Fatalf("ParseFile() kept %d collections, want both fragment entries", len(colls))
+	}
+	if err := p.UpdateFile(nil, colls, extras, mapForm, path, nil); err != nil {
+		t.Fatalf("UpdateFile() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading updated file: %v", err)
+	}
+	out := string(data)
+	for _, fragment := range []string{"#/collA/", "#/collB/"} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("UpdateFile() lost fragment %s:\n%s", fragment, out)
+		}
+	}
+}
+
+func TestUpdateFileCollectionGitFileURL(t *testing.T) {
+	fr := newFakeRunner()
+	repo := "file:///tmp/local-collection.git"
+	fr.outputs["git ls-remote -tq --sort=-version:refname "+repo] = "abc\trefs/tags/2.0.0"
+	content := `---
+collections:
+  - name: git+` + repo + `
+    version: 1.0.0
+`
+	path := writeTemp(t, content)
+	p := New(fr)
+	_, _, colls, extras, mapForm, err := p.ParseFile(path)
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+	if err := p.UpdateFile(nil, colls, extras, mapForm, path, nil); err != nil {
+		t.Fatalf("UpdateFile() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading updated file: %v", err)
+	}
+	if !strings.Contains(string(data), "version: 2.0.0") {
+		t.Errorf("UpdateFile() did not bump file:// collection:\n%s", data)
 	}
 }
