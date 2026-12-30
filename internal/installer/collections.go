@@ -24,18 +24,13 @@ type collectionInstallResult struct {
 }
 
 // installCollection executes a single collection requirement install inside the workpool goroutine.
-func (i *Installer) installCollection(entry *models.Collection, mu *sync.Mutex, changes *models.UpdatedItems, errs *[]error, progress chan<- Progress) {
+func (i *Installer) installCollection(entry *models.Collection, repoIndex *repoIndexCache, mu *sync.Mutex, changes *models.UpdatedItems, errs *[]error, progress chan<- Progress) {
 	display := entry.GetFQCN()
 	if progress != nil {
 		progress <- Progress{Name: display, Version: entry.Version, Status: "active"}
 	}
 
-	if entry.GetFragment() == "" && entry.Namespace() != "" && entry.IsInstalled(i.collFS) {
-		if progress != nil {
-			mu.Lock()
-			progress <- Progress{Name: display, Version: entry.Version, Status: "skipped"}
-			mu.Unlock()
-		}
+	if i.skipInstalledCollection(entry, repoIndex, mu, progress) {
 		return
 	}
 
@@ -120,6 +115,7 @@ func (i *Installer) installCollectionFiles(entry *models.Collection) ([]*collect
 	if err != nil {
 		return nil, logLine, err
 	}
+	expected := expectedCollectionFQCNs(entry, metas)
 	results := make([]*collectionInstallResult, 0, len(metas))
 	for _, meta := range metas {
 		if err := os.Remove(tmpfile); err != nil && !os.IsNotExist(err) {
@@ -127,9 +123,21 @@ func (i *Installer) installCollectionFiles(entry *models.Collection) ([]*collect
 			results = append(results, res)
 			continue
 		}
-		results = append(results, i.installDiscovered(entry, meta, tmpdir, tmpfile))
+		results = append(results, i.installDiscovered(entry, meta, expected, tmpdir, tmpfile))
 	}
 	return results, logLine, nil
+}
+
+// expectedCollectionFQCNs returns the full collection set recorded for full-repo requirements.
+func expectedCollectionFQCNs(entry *models.Collection, metas []*collectionMeta) []string {
+	if entry.GetFragment() != "" {
+		return nil
+	}
+	fqcns := make([]string, 0, len(metas))
+	for _, meta := range metas {
+		fqcns = append(fqcns, meta.fqcn())
+	}
+	return fqcns
 }
 
 // cloneCollectionRepo clones a collection repo and checks out a pinned commit when needed.
@@ -149,7 +157,7 @@ func (i *Installer) cloneCollectionRepo(entry *models.Collection, repoURL, tmpdi
 }
 
 // installDiscovered installs one metadata-discovered collection from the cloned repo.
-func (i *Installer) installDiscovered(entry *models.Collection, meta *collectionMeta, cloneDir, tmpfile string) *collectionInstallResult {
+func (i *Installer) installDiscovered(entry *models.Collection, meta *collectionMeta, expected []string, cloneDir, tmpfile string) *collectionInstallResult {
 	unlock := i.lockCollectionTarget(meta.fqcn())
 	defer unlock()
 	res := &collectionInstallResult{FQCN: meta.fqcn()}
@@ -157,6 +165,9 @@ func (i *Installer) installDiscovered(entry *models.Collection, meta *collection
 	installed := models.NewResolvedCollection(meta.Namespace, meta.Name, entry.Version)
 	res.OldVersion = installed.GetInstalledVersion(i.collFS)
 	if entry.Version != "" && res.OldVersion == entry.Version {
+		if len(expected) > 0 {
+			res.Err = i.writeCollectionManifest(entry, meta.Meta, expected, target)
+		}
 		return res
 	}
 
@@ -177,7 +188,7 @@ func (i *Installer) installDiscovered(entry *models.Collection, meta *collection
 		res.Err = fmt.Errorf("archiving repo: %w", err)
 		return res
 	}
-	if err := i.extractCollection(entry, meta, target, tmpfile); err != nil {
+	if err := i.extractCollection(entry, meta, expected, target, tmpfile); err != nil {
 		res.Err = err
 		return res
 	}
@@ -202,12 +213,12 @@ func (i *Installer) lockCollectionTarget(fqcn string) func() {
 }
 
 // writeCollectionManifest replaces MANIFEST.json in target with the generated manifest.
-func (i *Installer) writeCollectionManifest(entry *models.Collection, meta map[string]any, target string) error {
+func (i *Installer) writeCollectionManifest(entry *models.Collection, meta map[string]any, expected []string, target string) error {
 	manifestPath := path.Join(target, "MANIFEST.json")
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing existing MANIFEST.json: %w", err)
 	}
-	manifestData, err := entry.GenerateManifest(meta)
+	manifestData, err := entry.GenerateManifest(meta, expected)
 	if err != nil {
 		return fmt.Errorf("generating manifest: %w", err)
 	}
@@ -218,7 +229,7 @@ func (i *Installer) writeCollectionManifest(entry *models.Collection, meta map[s
 }
 
 // extractCollection replaces an installed collection with the archive, marked as agru's while it runs.
-func (i *Installer) extractCollection(entry *models.Collection, meta *collectionMeta, target, tmpfile string) error {
+func (i *Installer) extractCollection(entry *models.Collection, meta *collectionMeta, expected []string, target, tmpfile string) error {
 	if err := RemoveCollectionDir(target); err != nil {
 		return err
 	}
@@ -236,7 +247,7 @@ func (i *Installer) extractCollection(entry *models.Collection, meta *collection
 	if _, err := i.runner.RunArgs(tarArgs, target); err != nil {
 		return fmt.Errorf("extracting archive: %w", err)
 	}
-	if err := i.writeCollectionManifest(entry, meta.Meta, target); err != nil {
+	if err := i.writeCollectionManifest(entry, meta.Meta, expected, target); err != nil {
 		return err
 	}
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {

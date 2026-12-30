@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -38,6 +39,17 @@ type Collection struct {
 	fragment    string     // subdirectory fragment from the git URL, slash-separated
 	raw         *yaml.Node // verbatim re-emit for unsupported entries
 	unsupported string     // reason, empty = supported
+}
+
+// Manifest is a parsed MANIFEST.json document.
+type Manifest struct {
+	Info map[string]any `json:"collection_info"`
+	Agru ManifestAgru   `json:"agru"`
+}
+
+// ManifestAgru holds agru-specific install metadata stored in MANIFEST.json.
+type ManifestAgru struct {
+	Collections []string `json:"collections"`
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler for the collections sequence.
@@ -253,7 +265,7 @@ func (c *Collection) GetInstalledVersion(fsys fs.FS) string {
 }
 
 // GenerateManifest creates MANIFEST.json bytes from collection metadata, using metadata identity as canonical.
-func (c *Collection) GenerateManifest(galaxy map[string]any) ([]byte, error) {
+func (c *Collection) GenerateManifest(galaxy map[string]any, expectedCollections []string) ([]byte, error) {
 	ns, name := MetadataIdentity(galaxy)
 	if ns == "" {
 		ns = c.ns
@@ -272,10 +284,16 @@ func (c *Collection) GenerateManifest(galaxy map[string]any) ([]byte, error) {
 		"version":   version,
 	}
 	copyGalaxyFields(galaxy, info)
+	if repoURL := c.GetRepoURL(); repoURL != "" {
+		info["repository"] = repoURL
+	}
 
 	manifest := map[string]any{
 		"collection_info": info,
 		"format":          "1.0.0",
+	}
+	if len(expectedCollections) > 0 {
+		manifest["agru"] = ManifestAgru{Collections: expectedCollections}
 	}
 	return json.Marshal(manifest)
 }
@@ -299,16 +317,23 @@ func copyGalaxyFields(galaxy, info map[string]any) {
 	}
 }
 
-// ParseManifest parses a MANIFEST.json and returns the collection_info map.
-func ParseManifest(data []byte) (map[string]any, error) {
-	var doc struct {
-		Info map[string]any `json:"collection_info"`
-	}
+// ParseManifestDocument parses MANIFEST.json into its collection_info and agru metadata.
+func ParseManifestDocument(data []byte) (*Manifest, error) {
+	var doc Manifest
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
 	if doc.Info == nil {
-		return nil, fmt.Errorf("MANIFEST.json missing collection_info")
+		return nil, errors.New("MANIFEST.json missing collection_info")
+	}
+	return &doc, nil
+}
+
+// ParseManifest parses a MANIFEST.json and returns the collection_info map.
+func ParseManifest(data []byte) (map[string]any, error) {
+	doc, err := ParseManifestDocument(data)
+	if err != nil {
+		return nil, err
 	}
 	return doc.Info, nil
 }

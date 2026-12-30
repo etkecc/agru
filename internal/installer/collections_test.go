@@ -56,7 +56,7 @@ func TestExtractCollectionMarksTargetBeforeExtraction(t *testing.T) {
 		}
 		return "", nil
 	}}}
-	if err := interrupted.extractCollection(entry, meta, target, "archive.tar"); err == nil {
+	if err := interrupted.extractCollection(entry, meta, nil, target, "archive.tar"); err == nil {
 		t.Fatal("extractCollection() with a failing tar = nil, want an error")
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -77,7 +77,7 @@ func TestExtractCollectionMarksTargetBeforeExtraction(t *testing.T) {
 		}
 		return "", nil
 	}}}
-	if err := ok.extractCollection(entry, meta, target, "archive.tar"); err != nil {
+	if err := ok.extractCollection(entry, meta, nil, target, "archive.tar"); err != nil {
 		t.Fatalf("extractCollection() error = %v", err)
 	}
 	info, err := models.ParseManifest(mustRead(t, filepath.Join(target, "MANIFEST.json")))
@@ -117,10 +117,14 @@ func newCollectionInstaller(t *testing.T) (inst *Installer, collPath string) {
 	return inst, collPath
 }
 
+// repoURLPlaceholder is replaced with a local repo's file URL in test fixtures.
+const repoURLPlaceholder = "{{repoURL}}"
+
 // collectionGitRepo creates a local tagged git repo named dirName under a temp dir.
 func collectionGitRepo(t *testing.T, dirName string, files map[string]string, tag string) string {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), dirName)
+	repoURL := "file://" + repo
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}
@@ -129,6 +133,7 @@ func collectionGitRepo(t *testing.T, dirName string, files map[string]string, ta
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
+		content = strings.ReplaceAll(content, repoURLPlaceholder, repoURL)
 		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
 			t.Fatalf("write %s: %v", rel, err)
 		}
@@ -136,6 +141,8 @@ func collectionGitRepo(t *testing.T, dirName string, files map[string]string, ta
 	runCollectionGit(t, repo, "init", "-q")
 	runCollectionGit(t, repo, "config", "user.email", "test@example.com")
 	runCollectionGit(t, repo, "config", "user.name", "test")
+	runCollectionGit(t, repo, "config", "commit.gpgsign", "false")
+	runCollectionGit(t, repo, "config", "tag.gpgsign", "false")
 	runCollectionGit(t, repo, "add", ".")
 	runCollectionGit(t, repo, "commit", "-qm", "init")
 	runCollectionGit(t, repo, "tag", tag)

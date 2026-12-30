@@ -71,6 +71,8 @@ func (p *project) gitInit() {
 		{"init", "-b", "main"},
 		{"config", "user.email", "e2e@example.com"},
 		{"config", "user.name", "agru e2e"},
+		{"config", "commit.gpgsign", "false"},
+		{"config", "tag.gpgsign", "false"},
 		{"add", "-A"},
 		{"commit", "-m", "initial"},
 	} {

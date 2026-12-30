@@ -140,6 +140,7 @@ func (i *Installer) submitRoles(wp *workpool.WorkPool, entries models.File, fsys
 
 // submitCollections submits collection install jobs to the workpool.
 func (i *Installer) submitCollections(wp *workpool.WorkPool, colls models.Collections, mu *sync.Mutex, changes *models.UpdatedItems, errs *[]error, progress chan<- Progress) {
+	repoIndex := newRepoIndexCache(i)
 	for _, col := range colls {
 		if col.Unsupported() != "" {
 			if progress != nil {
@@ -148,7 +149,7 @@ func (i *Installer) submitCollections(wp *workpool.WorkPool, colls models.Collec
 			continue
 		}
 		wp.Do(func() {
-			i.installCollection(col, mu, changes, errs, progress)
+			i.installCollection(col, repoIndex, mu, changes, errs, progress)
 		})
 	}
 }

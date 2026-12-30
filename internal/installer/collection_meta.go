@@ -219,22 +219,28 @@ func (i *Installer) installedCollectionsInNamespace(namespace string) models.Col
 
 // readInstalledCollection parses one installed collection manifest, requiring path/identity agreement.
 func (i *Installer) readInstalledCollection(nsPath, namespace, coll string) *models.Collection {
+	collection, _ := i.readInstalledCollectionDocument(nsPath, namespace, coll)
+	return collection
+}
+
+// readInstalledCollectionDocument parses one installed collection manifest and its agru metadata.
+func (i *Installer) readInstalledCollectionDocument(nsPath, namespace, coll string) (*models.Collection, *models.Manifest) {
 	manifestPath := path.Join(nsPath, coll, "MANIFEST.json")
 	data, err := fs.ReadFile(i.collFS, manifestPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	info, err := models.ParseManifest(data)
+	doc, err := models.ParseManifestDocument(data)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	ns, name := models.MetadataIdentity(info)
+	ns, name := models.MetadataIdentity(doc.Info)
 	if ns != namespace || name != coll {
-		return nil
+		return nil, nil
 	}
-	version := models.MetadataVersion(info)
+	version := models.MetadataVersion(doc.Info)
 	if version == "" {
-		return nil
+		return nil, nil
 	}
-	return models.NewResolvedCollection(ns, name, version)
+	return models.NewResolvedCollection(ns, name, version), doc
 }

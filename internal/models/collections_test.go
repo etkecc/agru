@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -245,7 +246,7 @@ func TestCollectionGenerateManifest(t *testing.T) {
 		"authors":   []string{"ansible"},
 	}
 
-	data, err := c.GenerateManifest(galaxy)
+	data, err := c.GenerateManifest(galaxy, nil)
 	if err != nil {
 		t.Fatalf("GenerateManifest error: %v", err)
 	}
@@ -257,7 +258,7 @@ func TestCollectionGenerateManifest(t *testing.T) {
 
 	// Empty version should fall back to galaxy version
 	c.Version = ""
-	data, err = c.GenerateManifest(galaxy)
+	data, err = c.GenerateManifest(galaxy, nil)
 	if err != nil {
 		t.Fatalf("GenerateManifest error: %v", err)
 	}
@@ -400,7 +401,7 @@ func TestGenerateManifestUsesMetadataIdentity(t *testing.T) {
 		"version":   "1.1.5",
 		"authors":   []string{"Felix"},
 	}
-	data, err := c.GenerateManifest(galaxy)
+	data, err := c.GenerateManifest(galaxy, nil)
 	if err != nil {
 		t.Fatalf("GenerateManifest error: %v", err)
 	}
@@ -424,7 +425,7 @@ func TestGenerateManifestFromCollectionInfoMetadata(t *testing.T) {
 		"version":   "1.0.0",
 		"authors":   []string{"someone"},
 	}}
-	data, err := c.GenerateManifest(meta)
+	data, err := c.GenerateManifest(meta, nil)
 	if err != nil {
 		t.Fatalf("GenerateManifest error: %v", err)
 	}
@@ -437,6 +438,31 @@ func TestGenerateManifestFromCollectionInfoMetadata(t *testing.T) {
 	}
 	if _, ok := info["authors"]; !ok {
 		t.Errorf("manifest lost authors: %v", info)
+	}
+}
+
+func TestGenerateManifestRecordsSourceMetadata(t *testing.T) {
+	c := &Collection{Name: "git+https://github.com/grafana/grafana-ansible-collection.git#/sub", Version: "6.1.0"}
+	c.initSupported()
+	galaxy := map[string]any{
+		"namespace":  "grafana",
+		"name":       "grafana",
+		"version":    "6.1.0",
+		"repository": "https://upstream.example/other",
+	}
+	data, err := c.GenerateManifest(galaxy, []string{"grafana.grafana"})
+	if err != nil {
+		t.Fatalf("GenerateManifest error: %v", err)
+	}
+	doc, err := ParseManifestDocument(data)
+	if err != nil {
+		t.Fatalf("ParseManifestDocument error: %v", err)
+	}
+	if got := doc.Info["repository"]; got != "https://github.com/grafana/grafana-ansible-collection.git" {
+		t.Errorf("manifest repository = %v, want requirement repo URL", got)
+	}
+	if !slices.Equal(doc.Agru.Collections, []string{"grafana.grafana"}) {
+		t.Errorf("manifest agru collections = %v, want [grafana.grafana]", doc.Agru.Collections)
 	}
 }
 
