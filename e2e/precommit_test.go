@@ -13,14 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// preCommit is the consumer that drives agru through pre-commit's hook machinery from this repo's hooks file.
-var preCommit = &caller{
-	repo:   "pre-commit",
-	recipe: "hook: agru, pre-commit run --all-files",
-	source: "https://github.com/etkecc/agru/blob/HEAD/.pre-commit-hooks.yaml",
-	argv:   []string{},
-}
-
 // preCommitPinned is the hook consumer's requirements.yml: one tag pin staged a release behind upstream.
 const preCommitPinned = `---
 
@@ -28,6 +20,14 @@ const preCommitPinned = `---
   version: v1.0.0-1
   name: cleanup
 `
+
+// preCommit is the consumer that drives agru through pre-commit's hook machinery from this repo's hooks file.
+var preCommit = &caller{
+	repo:   "pre-commit",
+	recipe: "hook: agru, pre-commit run --all-files",
+	source: "https://github.com/etkecc/agru/blob/HEAD/.pre-commit-hooks.yaml",
+	argv:   []string{},
+}
 
 // TestPreCommitHook pins the hook contract: the hook bumps the lagging pin, installs it, then passes clean on re-run.
 func TestPreCommitHook(t *testing.T) {
@@ -85,23 +85,21 @@ func (p *project) gitInit() {
 }
 
 // runPreCommit drives the consumer's pre-commit from the checkout, with a scratch HOME so its caches stay local.
-func (p *project) runPreCommit() runResult {
+func (p *project) runPreCommit() *runResult {
 	p.t.Helper()
 	cmd := exec.Command("pre-commit", "run", "agru", "--all-files")
 	cmd.Dir = p.dir
 	cmd.Env = append(scratchEnv(), "HOME="+p.path("home"), "GIT_TERMINAL_PROMPT=0")
-	var stdout, stderr bytes.Buffer
+	stdout, stderr := bytes.Buffer{}, bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	code := 0
-	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = exitErr.ExitCode()
+	} else if err != nil {
 		p.t.Fatalf("%s: running pre-commit: %v\n%s", p.caller.label(), err, stdout.String()+stderr.String())
 	}
-	if exitErr != nil {
-		code = exitErr.ExitCode()
-	}
-	p.last = runResult{args: cmd.Args, code: code, stdout: stdout.String(), stderr: stderr.String()}
+	p.last = &runResult{args: cmd.Args, code: code, stdout: stdout.String(), stderr: stderr.String()}
 	return p.last
 }
 
@@ -109,11 +107,12 @@ func (p *project) runPreCommit() runResult {
 func (p *project) requirePreCommitInstalled(role, wantVersion string) {
 	p.t.Helper()
 	rel := "home/.ansible/roles/" + role + "/meta/.galaxy_install_info"
-	var info installInfo
+	info := installInfo{}
 	if err := yaml.Unmarshal([]byte(p.read(rel)), &info); err != nil {
 		p.t.Fatalf("%s: %s was not installed: %v", p.caller.label(), rel, err)
 	}
 	if info.Version != wantVersion {
-		p.t.Errorf("%s: %s install info version = %q, want %q (the bumped version)", p.caller.label(), rel, info.Version, wantVersion)
+		p.t.Errorf("%s: %s install info version = %q, want %q (the bumped version)",
+			p.caller.label(), rel, info.Version, wantVersion)
 	}
 }

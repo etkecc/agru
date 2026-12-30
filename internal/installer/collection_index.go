@@ -2,10 +2,8 @@ package installer
 
 import (
 	"io/fs"
-	"net/url"
 	"path"
 	"slices"
-	"strings"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -20,7 +18,7 @@ type installedRepoEntry struct {
 }
 
 // installedRepoIndex maps normalized repository URLs to installed collections.
-type installedRepoIndex map[string][]installedRepoEntry
+type installedRepoIndex map[string][]*installedRepoEntry
 
 // repoIndexCache builds the installed repository index at most once per install run.
 type repoIndexCache struct {
@@ -28,8 +26,10 @@ type repoIndexCache struct {
 }
 
 // newRepoIndexCache creates a lazy repository index for one install run.
-func newRepoIndexCache(inst *Installer) *repoIndexCache {
-	return &repoIndexCache{load: sync.OnceValue(inst.buildInstalledRepoIndex)}
+func (i *Installer) newRepoIndexCache() *repoIndexCache {
+	return &repoIndexCache{load: sync.OnceValue(func() installedRepoIndex {
+		return i.buildInstalledRepoIndex()
+	})}
 }
 
 // get returns the lazily built installed repository index.
@@ -38,7 +38,12 @@ func (c *repoIndexCache) get() installedRepoIndex {
 }
 
 // skipInstalledCollection reports and skips requirements already installed at their pinned version.
-func (i *Installer) skipInstalledCollection(entry *models.Collection, cache *repoIndexCache, mu *sync.Mutex, progress chan<- Progress) bool {
+func (i *Installer) skipInstalledCollection(
+	entry *models.Collection,
+	cache *repoIndexCache,
+	mu *sync.Mutex,
+	progress chan<- *Progress,
+) bool {
 	fqcns := i.installedCollectionFQCNs(entry, cache)
 	if len(fqcns) == 0 {
 		return false
@@ -46,7 +51,7 @@ func (i *Installer) skipInstalledCollection(entry *models.Collection, cache *rep
 	if progress != nil {
 		mu.Lock()
 		for _, fqcn := range fqcns {
-			progress <- Progress{Name: fqcn, Version: entry.Version, Status: "skipped"}
+			progress <- &Progress{Name: fqcn, Version: entry.Version, Status: "skipped"}
 		}
 		mu.Unlock()
 	}
@@ -54,7 +59,10 @@ func (i *Installer) skipInstalledCollection(entry *models.Collection, cache *rep
 }
 
 // installedCollectionFQCNs returns installed FQCNs matching a requirement's pinned version.
-func (i *Installer) installedCollectionFQCNs(entry *models.Collection, cache *repoIndexCache) []string {
+func (i *Installer) installedCollectionFQCNs(
+	entry *models.Collection,
+	cache *repoIndexCache,
+) []string {
 	if entry.Version == "" {
 		return nil
 	}
@@ -64,7 +72,7 @@ func (i *Installer) installedCollectionFQCNs(entry *models.Collection, cache *re
 	if cache == nil || entry.GetFragment() != "" {
 		return nil
 	}
-	matches := cache.get()[normalizeRepoURL(entry.GetRepoURL())]
+	matches := cache.get()[i.normalizeRepoURL(entry.GetRepoURL())]
 	if len(matches) == 0 {
 		return nil
 	}
@@ -131,11 +139,11 @@ func (i *Installer) addNamespaceToRepoIndex(index installedRepoIndex, namespace 
 		if repo == "" {
 			repo = i.readInstalledGalaxyRepository(collDir)
 		}
-		key := normalizeRepoURL(repo)
+		key := i.normalizeRepoURL(repo)
 		if key == "" {
 			continue
 		}
-		entry := installedRepoEntry{collection: collection, expected: doc.Agru.Collections}
+		entry := &installedRepoEntry{collection: collection, expected: doc.Agru.Collections}
 		index[key] = append(index[key], entry)
 	}
 }
@@ -146,62 +154,11 @@ func (i *Installer) readInstalledGalaxyRepository(collDir string) string {
 	if err != nil {
 		return ""
 	}
-	var meta struct {
+	meta := struct {
 		Repository string `yaml:"repository"`
-	}
+	}{}
 	if err := yaml.Unmarshal(data, &meta); err != nil {
 		return ""
 	}
 	return meta.Repository
-}
-
-// normalizeRepoURL reduces common git URL forms to a comparable host/path key.
-func normalizeRepoURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "git+")
-	if raw == "" {
-		return ""
-	}
-	if !strings.Contains(raw, "://") {
-		return normalizeSCPRepoURL(raw)
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	repoPath := cleanRepoPath(parsed.Path)
-	if repoPath == "" {
-		return ""
-	}
-	if parsed.Scheme == "file" || parsed.Host == "" {
-		if parsed.Scheme != "file" {
-			return ""
-		}
-		return "file:" + repoPath
-	}
-	return strings.ToLower(parsed.Host) + "/" + repoPath
-}
-
-// normalizeSCPRepoURL handles git@host:owner/repo style URLs.
-func normalizeSCPRepoURL(raw string) string {
-	_, rest, ok := strings.Cut(raw, "@")
-	if !ok {
-		return ""
-	}
-	host, repoPath, ok := strings.Cut(rest, ":")
-	if !ok || host == "" || strings.Contains(host, "/") {
-		return ""
-	}
-	repoPath = cleanRepoPath(repoPath)
-	if repoPath == "" {
-		return ""
-	}
-	return strings.ToLower(host) + "/" + repoPath
-}
-
-// cleanRepoPath trims slashes and the optional .git suffix from a repo path.
-func cleanRepoPath(raw string) string {
-	repoPath := strings.Trim(raw, "/")
-	repoPath = strings.TrimSuffix(repoPath, ".git")
-	return strings.TrimSuffix(repoPath, "/")
 }

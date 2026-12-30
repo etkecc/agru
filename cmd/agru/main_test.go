@@ -6,10 +6,10 @@ import (
 )
 
 func TestParseFlagsDefaults(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-	os.Args = []string{"agru"}
-	cfg, show := parseFlags()
+	cfg, show, err := parseFlags(nil)
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if show {
 		t.Fatalf("showVersion should be false")
 	}
@@ -19,9 +19,6 @@ func TestParseFlagsDefaults(t *testing.T) {
 }
 
 func TestParseFlagsRepeatedR(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-
 	tmp := t.TempDir()
 	a := tmp + "/a.yml"
 	b := tmp + "/b.yml"
@@ -32,8 +29,10 @@ func TestParseFlagsRepeatedR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	os.Args = []string{"agru", "-r", a, "-r", b, "-u"}
-	cfg, _ := parseFlags()
+	cfg, _, err := parseFlags([]string{"-r", a, "-r", b, "-u"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if cfg.UpdateFile != true {
 		t.Errorf("UpdateFile should be true")
 	}
@@ -43,9 +42,6 @@ func TestParseFlagsRepeatedR(t *testing.T) {
 }
 
 func TestParseFlagsShellExpansion(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-
 	tmp := t.TempDir()
 	f1 := tmp + "/file1.yml"
 	f2 := tmp + "/file2.yml"
@@ -57,8 +53,10 @@ func TestParseFlagsShellExpansion(t *testing.T) {
 	}
 
 	// Simulate shell expansion: -r file1 file2 -u
-	os.Args = []string{"agru", "-r", f1, f2, "-u", "-no-tui"}
-	cfg, _ := parseFlags()
+	cfg, _, err := parseFlags([]string{"-r", f1, f2, "-u", "-no-tui"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if !cfg.UpdateFile {
 		t.Errorf("UpdateFile should be true")
 	}
@@ -71,52 +69,56 @@ func TestParseFlagsShellExpansion(t *testing.T) {
 }
 
 func TestParseFlagsIgnoresNonExistentFiles(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-
 	tmp := t.TempDir()
 	exists := tmp + "/exists.yml"
 	if err := os.WriteFile(exists, []byte("exists"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	os.Args = []string{"agru", "-r", exists, "-r", "does-not-exist.yml"}
-	cfg, _ := parseFlags()
+	cfg, _, err := parseFlags([]string{"-r", exists, "-r", "does-not-exist.yml"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if cfg.RequirementsPath != exists {
 		t.Errorf("RequirementsPath = %q, want only existing file %q", cfg.RequirementsPath, exists)
 	}
 }
 
 func TestParseFlagsVersion(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-	os.Args = []string{"agru", "-v"}
-	_, show := parseFlags()
+	_, show, err := parseFlags([]string{"-v"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if !show {
 		t.Errorf("showVersion should be true")
 	}
 }
 
 func TestParseFlagsCollectionsPath(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-
 	// -cp flag sets collections path
-	os.Args = []string{"agru", "-cp", "/custom/collections"}
-	cfg, _ := parseFlags()
+	cfg, _, err := parseFlags([]string{"-cp", "/custom/collections"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if cfg.CollectionsPath != "/custom/collections" {
 		t.Errorf("CollectionsPath = %q, want /custom/collections", cfg.CollectionsPath)
 	}
 }
 
 func TestParseFlagsRolesPath(t *testing.T) {
-	orig := os.Args
-	defer func() { os.Args = orig }()
-
 	// -p flag sets roles path
-	os.Args = []string{"agru", "-p", "/custom/roles"}
-	cfg, _ := parseFlags()
+	cfg, _, err := parseFlags([]string{"-p", "/custom/roles"})
+	if err != nil {
+		t.Fatalf("parseFlags() error = %v", err)
+	}
 	if cfg.RolesPath != "/custom/roles" {
 		t.Errorf("RolesPath = %q, want /custom/roles", cfg.RolesPath)
+	}
+}
+
+func TestParseFlagsInvalid(t *testing.T) {
+	_, _, err := parseFlags([]string{"-not-a-flag"})
+	if err == nil {
+		t.Fatal("parseFlags() with an unknown flag: want error, got nil")
 	}
 }

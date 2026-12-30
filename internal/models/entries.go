@@ -10,22 +10,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var forcedVersions = map[string]bool{
-	"main":   true,
-	"master": true,
-}
-
-var roleNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-
-// IsValidRoleName reports whether name is safe to use as a single path component under the roles dir.
-func IsValidRoleName(name string) bool {
-	return roleNamePattern.MatchString(name)
-}
+var (
+	forcedVersions  = map[string]bool{"main": true, "master": true}
+	roleNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+)
 
 // GalaxyInstallInfo is meta/.galaxy_install_info struct
 type GalaxyInstallInfo struct {
-	InstallDate   string `yaml:"install_date"`
-	InstallCommit string `yaml:"install_commit,omitempty"` // commit hash, agru's own field to help with versions like main, master
+	InstallDate string `yaml:"install_date"`
+	// InstallCommit is agru's own commit hash field to help with versions like main, master.
+	InstallCommit string `yaml:"install_commit,omitempty"`
 	Version       string `yaml:"version"`
 }
 
@@ -38,6 +32,11 @@ type Entry struct {
 	Include          string  `yaml:"include,omitempty"`
 	ActivationPrefix *string `yaml:"activation_prefix,omitempty"`
 	unsupported      string  `yaml:"-"` // reason, empty = supported
+}
+
+// IsValidRoleName reports whether name is safe to use as a single path component under the roles dir.
+func IsValidRoleName(name string) bool {
+	return roleNamePattern.MatchString(name)
 }
 
 // Unsupported returns the reason this entry is unsupported, empty when supported.
@@ -77,24 +76,25 @@ func (e *Entry) installInfoRelPath() string {
 }
 
 // GetInstallInfo parses .galaxy_install_info under fsys, treating a missing file as a zero-value success.
-func (e *Entry) GetInstallInfo(fsys fs.FS) (GalaxyInstallInfo, error) {
+func (e *Entry) GetInstallInfo(fsys fs.FS) (*GalaxyInstallInfo, error) {
 	relPath := e.installInfoRelPath()
 	fileb, err := fs.ReadFile(fsys, relPath)
 	if err != nil {
-		return GalaxyInstallInfo{}, nil //nolint:nilerr // missing file is not an error
+		return &GalaxyInstallInfo{}, nil //nolint:nilerr // missing file is not an error
 	}
 
-	var info GalaxyInstallInfo
+	info := GalaxyInstallInfo{}
 	if err := yaml.Unmarshal(fileb, &info); err != nil {
-		return GalaxyInstallInfo{}, err
+		return nil, err
 	}
-	return info, nil
+	return &info, nil
 }
 
 // GenerateInstallInfo generates fresh install info from current state of the entry struct
 func (e *Entry) GenerateInstallInfo(commitSHA string) ([]byte, error) {
 	info := GalaxyInstallInfo{
-		InstallDate:   time.Now().UTC().Format("Mon 02 Jan 2006 03:04:05 PM "), // the trailing space is done by ansible-galaxy
+		// InstallDate carries the trailing space ansible-galaxy emits.
+		InstallDate:   time.Now().UTC().Format("Mon 02 Jan 2006 03:04:05 PM "),
 		InstallCommit: commitSHA,
 		Version:       e.Version,
 	}
@@ -111,7 +111,10 @@ func (e *Entry) IsInstalled(fsys fs.FS) bool {
 		return false
 	}
 
-	info, _ := e.GetInstallInfo(fsys) //nolint:errcheck // parse failure → empty version → treat as not installed
+	info, err := e.GetInstallInfo(fsys)
+	if err != nil {
+		return false
+	}
 	if e.Version != info.Version {
 		return false
 	}

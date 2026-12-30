@@ -1,7 +1,8 @@
 package models
 
 import (
-	"sort"
+	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -9,10 +10,18 @@ import (
 // File structure represents requirements.yml file
 type File []*Entry
 
+// FileMap structure represents requirements.yml file with roles key
+type FileMap struct {
+	Roles       []*Entry    `yaml:"roles,omitempty"`
+	Collections Collections `yaml:"collections,omitempty"`
+	// Rest keeps any other unmodeled top-level block verbatim, so -u round-trips them.
+	Rest map[string]yaml.Node `yaml:",inline"`
+}
+
 // Sort entries by name
 func (r File) Sort() {
-	sort.Slice(r, func(i, j int) bool {
-		return r[i].GetName() < r[j].GetName()
+	slices.SortFunc(r, func(a, b *Entry) int {
+		return strings.Compare(a.GetName(), b.GetName())
 	})
 }
 
@@ -32,21 +41,13 @@ func (r File) Deduplicate() File {
 
 // RolesLen returns the number of roles without include directive
 func (r File) RolesLen() int {
-	var size int
+	size := 0
 	for _, entry := range r {
 		if entry.Include == "" { // only roles without include directive
 			size++
 		}
 	}
 	return size
-}
-
-// FileMap structure represents requirements.yml file with roles key
-type FileMap struct {
-	Roles       []*Entry    `yaml:"roles,omitempty"`
-	Collections Collections `yaml:"collections,omitempty"`
-	// Rest keeps any other unmodeled top-level block verbatim, so -u round-trips them.
-	Rest map[string]yaml.Node `yaml:",inline"`
 }
 
 // Slice returns the slice of roles from of RequirementsFileMap

@@ -37,7 +37,8 @@ func TestConsumerRecipesStillEmulated(t *testing.T) {
 				if strings.Contains(content, want) {
 					continue
 				}
-				t.Errorf("%s: %s no longer contains %q\nthe emulation is stale: re-read that recipe and update the argv in e2e/consumers_test.go",
+				t.Errorf("%s: %s no longer contains %q\n"+
+					"the emulation is stale: re-read that recipe and update the argv in e2e/consumers_test.go",
 					c.repo, d.url, want)
 			}
 		}
@@ -45,12 +46,12 @@ func TestConsumerRecipesStillEmulated(t *testing.T) {
 }
 
 // fetch reads one small recipe file, retrying transient failures so a blip is not read as recipe drift.
-func fetch(t *testing.T, url string) string {
+func fetch(t *testing.T, rawURL string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 30 * time.Second}
-	var lastErr error
+	lastErr := error(nil)
 	for range 3 {
-		body, err := get(client, url)
+		body, err := get(client, rawURL)
 		if err == nil {
 			return body
 		}
@@ -59,22 +60,22 @@ func fetch(t *testing.T, url string) string {
 			break
 		}
 	}
-	t.Fatalf("fetching %s failed: %v\nthis is not recipe drift: rerun, and if it keeps failing check the URL", url, lastErr)
+	t.Fatalf("fetching %s failed: %v\nthis is not recipe drift: rerun, and if it keeps failing check the URL",
+		rawURL, lastErr)
 	return ""
 }
 
 // transient reports whether a fetch error is worth a retry: timeouts and 5xx are, a 404 is not.
 func transient(err error) bool {
-	var statusErr *statusError
-	if errors.As(err, &statusErr) {
+	if statusErr, ok := errors.AsType[*statusError](err); ok {
 		return statusErr.code >= 500
 	}
 	return true
 }
 
 // get performs one request and returns the body of a 200 response.
-func get(client *http.Client, url string) (string, error) {
-	resp, err := client.Get(url)
+func get(client *http.Client, rawURL string) (string, error) {
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", err
 	}
@@ -84,7 +85,7 @@ func get(client *http.Client, url string) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", &statusError{code: resp.StatusCode, url: url}
+		return "", &statusError{code: resp.StatusCode, url: rawURL}
 	}
 	return string(body), nil
 }

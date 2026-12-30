@@ -1,7 +1,7 @@
 package models
 
 import (
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -22,11 +22,11 @@ func (u UpdatedItems) Add(role, oldVersion, newVersion string) UpdatedItems {
 
 // String returns a string representation of UpdatedItems
 func (u UpdatedItems) String(prefix string) string {
-	sort.Slice(u, func(i, j int) bool {
-		return u[i].Role < u[j].Role
+	slices.SortFunc(u, func(a, b *UpdatedItem) int {
+		return strings.Compare(a.Role, b.Role)
 	})
 
-	var msg strings.Builder
+	msg := strings.Builder{}
 	for _, item := range u {
 		if item.OldVersion == "" || item.OldVersion == item.NewVersion {
 			msg.WriteString("* added ")

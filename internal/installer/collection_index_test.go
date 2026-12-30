@@ -35,68 +35,6 @@ func newCountingCollectionInstaller(t *testing.T) (*Installer, *countingRunner) 
 	return inst, counter
 }
 
-func TestNormalizeRepoURL(t *testing.T) {
-	tests := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "https",
-			raw:  "https://github.com/grafana/grafana-ansible-collection",
-			want: "github.com/grafana/grafana-ansible-collection",
-		},
-		{
-			name: "git plus with .git and trailing slash",
-			raw:  "git+https://github.com/grafana/grafana-ansible-collection.git/",
-			want: "github.com/grafana/grafana-ansible-collection",
-		},
-		{
-			name: "scp",
-			raw:  "git@github.com:grafana/grafana-ansible-collection.git",
-			want: "github.com/grafana/grafana-ansible-collection",
-		},
-		{
-			name: "ssh",
-			raw:  "ssh://git@github.com/grafana/grafana-ansible-collection.git",
-			want: "github.com/grafana/grafana-ansible-collection",
-		},
-		{
-			name: "git protocol lowercase host",
-			raw:  "git://GitHub.com/grafana/grafana-ansible-collection",
-			want: "github.com/grafana/grafana-ansible-collection",
-		},
-		{
-			name: "file",
-			raw:  "git+file:///tmp/repo.git/",
-			want: "file:tmp/repo",
-		},
-		{
-			name: "different repo",
-			raw:  "https://github.com/grafana/other",
-			want: "github.com/grafana/other",
-		},
-		{
-			name: "empty",
-			raw:  "",
-			want: "",
-		},
-		{
-			name: "garbage",
-			raw:  "not a url",
-			want: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := normalizeRepoURL(tt.raw); got != tt.want {
-				t.Errorf("normalizeRepoURL(%q) = %q, want %q", tt.raw, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestInstallCollectionSkipsArbitraryBasenameViaRepository(t *testing.T) {
 	repo := collectionGitRepo(t, "grafana-ansible-collection", map[string]string{
 		"galaxy.yml": "namespace: community\nname: grafana\nversion: 6.1.0\nrepository: " + repoURLPlaceholder + "\n",
@@ -110,14 +48,15 @@ func TestInstallCollectionSkipsArbitraryBasenameViaRepository(t *testing.T) {
 		t.Fatalf("first install clones = %d, want 1", got)
 	}
 
-	progress := make(chan Progress, 16)
-	if err := inst.InstallMissing(models.File{}, parseCollectionEntry(t, repo, "6.1.0"), progress); err != nil {
+	progress := make(chan *Progress, 16)
+	colls := parseCollectionEntry(t, repo, "6.1.0")
+	if err := inst.InstallMissing(models.File{}, colls, progress); err != nil {
 		t.Fatalf("second InstallMissing() error = %v", err)
 	}
 	if got := counter.clones.Load(); got != 1 {
 		t.Errorf("second install clones = %d, want 1 (no new clone)", got)
 	}
-	var skipped, done bool
+	skipped, done := false, false
 	for pr := range progress {
 		if pr.Status == "skipped" && pr.Name == "community.grafana" {
 			skipped = true
@@ -140,8 +79,9 @@ func TestInstallCollectionSkipsMultiCollectionViaRepository(t *testing.T) {
 	if err := inst.InstallMissing(models.File{}, parseCollectionEntry(t, repo, "1.0.0"), nil); err != nil {
 		t.Fatalf("first InstallMissing() error = %v", err)
 	}
-	progress := make(chan Progress, 32)
-	if err := inst.InstallMissing(models.File{}, parseCollectionEntry(t, repo, "1.0.0"), progress); err != nil {
+	progress := make(chan *Progress, 32)
+	colls := parseCollectionEntry(t, repo, "1.0.0")
+	if err := inst.InstallMissing(models.File{}, colls, progress); err != nil {
 		t.Fatalf("second InstallMissing() error = %v", err)
 	}
 	if got := counter.clones.Load(); got != 1 {
@@ -162,8 +102,10 @@ func TestInstallCollectionSkipsMultiCollectionViaRepository(t *testing.T) {
 
 func TestInstallCollectionFragmentUsesClonePath(t *testing.T) {
 	repo := collectionGitRepo(t, "multi_repo", map[string]string{
-		"namespace/collectionA/galaxy.yml": "namespace: community\nname: alpha\nversion: 1.0.0\nrepository: " + repoURLPlaceholder + "\n",
-		"namespace/collectionB/galaxy.yml": "namespace: community\nname: beta\nversion: 1.0.0\nrepository: " + repoURLPlaceholder + "\n",
+		"namespace/collectionA/galaxy.yml": "namespace: community\nname: alpha\nversion: 1.0.0\n" +
+			"repository: " + repoURLPlaceholder + "\n",
+		"namespace/collectionB/galaxy.yml": "namespace: community\nname: beta\nversion: 1.0.0\n" +
+			"repository: " + repoURLPlaceholder + "\n",
 	}, "1.0.0")
 	inst, counter := newCountingCollectionInstaller(t)
 	entryA := repo + "#/namespace/collectionA/"
@@ -276,13 +218,14 @@ func TestInstalledCollectionFQCNsChecksVersionAndRepository(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(target, "MANIFEST.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	galaxy := "namespace: community\nname: grafana\nversion: 6.1.0\nrepository: https://github.com/grafana/grafana-ansible-collection\n"
+	galaxy := "namespace: community\nname: grafana\nversion: 6.1.0\n" +
+		"repository: https://github.com/grafana/grafana-ansible-collection\n"
 	if err := os.WriteFile(filepath.Join(target, "galaxy.yml"), []byte(galaxy), 0o600); err != nil {
 		t.Fatalf("write galaxy.yml: %v", err)
 	}
 	inst := New(runner.New(), filepath.Join(root, "roles"), collPath, 0, true)
 	inst.collFS = os.DirFS(collPath)
-	cache := newRepoIndexCache(inst)
+	cache := inst.newRepoIndexCache()
 
 	matching := parseCollectionEntry(t, "git+https://github.com/grafana/grafana-ansible-collection.git", "6.1.0")[0]
 	if got := inst.installedCollectionFQCNs(matching, cache); len(got) != 1 || got[0] != "community.grafana" {

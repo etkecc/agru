@@ -4,27 +4,32 @@ import "strings"
 
 // MetadataIdentity returns namespace and collection name from galaxy.yml or MANIFEST.json metadata.
 func MetadataIdentity(meta map[string]any) (namespace, name string) {
+	fields := meta
 	if ci, ok := meta["collection_info"].(map[string]any); ok {
-		return stringField(ci, "namespace"), stringField(ci, "name")
+		fields = ci
 	}
-	return stringField(meta, "namespace"), stringField(meta, "name")
+	ns, nsOK := fields["namespace"].(string)
+	collectionName, nameOK := fields["name"].(string)
+	if !nsOK {
+		ns = ""
+	}
+	if !nameOK {
+		collectionName = ""
+	}
+	return ns, collectionName
 }
 
 // MetadataVersion returns the version string from galaxy.yml or MANIFEST.json metadata.
 func MetadataVersion(meta map[string]any) string {
+	fields := meta
 	if ci, ok := meta["collection_info"].(map[string]any); ok {
-		return stringField(ci, "version")
+		fields = ci
 	}
-	return stringField(meta, "version")
-}
-
-// stringField reads a string field from a metadata map.
-func stringField(meta map[string]any, key string) string {
-	value, ok := meta[key].(string)
+	version, ok := fields["version"].(string)
 	if !ok {
 		return ""
 	}
-	return value
+	return version
 }
 
 // SplitFQCN splits namespace.name into its parts when both are valid identifiers.

@@ -20,16 +20,26 @@ import (
 
 var version = sync.OnceValue(func() string { return kit.Version("", "") })()
 
+type stringSlice []string
+
 func main() {
-	cfg, showVersion := parseFlags()
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	cfg, showVersion, err := parseFlags(args)
+	if err != nil {
+		utils.Error(err)
+		return 2
+	}
 	if showVersion {
 		fmt.Println(version)
-		return
+		return 0
 	}
 	// version and help need no paths, so resolution happens once we know we are doing real work
-	if err := pathfinder.ResolveInstallPaths(&cfg); err != nil {
+	if err := pathfinder.ResolveInstallPaths(cfg); err != nil {
 		utils.Error(err)
-		os.Exit(2)
+		return 2
 	}
 	utils.Debug(cfg.Verbose, "roles path:", cfg.RolesPath)
 	utils.Debug(cfg.Verbose, "collections path:", cfg.CollectionsPath)
@@ -37,20 +47,19 @@ func main() {
 	p := parser.New(r)
 	inst := installer.New(r, cfg.RolesPath, cfg.CollectionsPath, cfg.Limit, cfg.Cleanup)
 
-	if err := cli.Run(&cfg, p, inst); err != nil {
-		os.Exit(1)
+	if err := cli.Run(cfg, p, inst); err != nil {
+		return 1
 	}
+	return 0
 }
-
-type stringSlice []string
 
 func (s *stringSlice) String() string     { return strings.Join(*s, ";") }
 func (s *stringSlice) Set(v string) error { *s = append(*s, v); return nil }
 
 // reorderArgs moves flags to the front so that shell-expanded positional args don't break flag parsing.
 func reorderArgs(args []string) []string {
-	var flags []string
-	var pos []string
+	flags := make([]string, 0, len(args))
+	pos := make([]string, 0, len(args))
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -77,19 +86,22 @@ func reorderArgs(args []string) []string {
 	return append(flags, pos...)
 }
 
-func parseFlags() (config.Config, bool) {
-	args := reorderArgs(os.Args[1:])
+func parseFlags(args []string) (*config.Config, bool, error) {
+	reordered := reorderArgs(args)
 	fs := flag.NewFlagSet("agru", flag.ContinueOnError)
-	var (
-		cfg         config.Config
-		showVersion bool
-		reqPaths    stringSlice
-	)
-	fs.Var(&reqPaths, "r", "ansible-galaxy requirements file, wildcards supported (e.g. molecule/**/requirements.yml). Can be repeated")
-	fs.StringVar(&cfg.RolesPath, "p", "", "path to install roles (default: $ANSIBLE_ROLES_PATH, then $ANSIBLE_HOME/roles, then ~/.ansible/roles)")
-	fs.StringVar(&cfg.CollectionsPath, "cp", "", "path to install collections (default: $ANSIBLE_COLLECTIONS_PATH, then $ANSIBLE_COLLECTIONS_PATHS, then $ANSIBLE_HOME/collections, then ~/.ansible/collections)")
+	cfg := config.Config{}
+	showVersion := false
+	reqPaths := stringSlice{}
+	fs.Var(&reqPaths, "r",
+		"ansible-galaxy requirements file, wildcards supported (e.g. molecule/**/requirements.yml). Can be repeated")
+	fs.StringVar(&cfg.RolesPath, "p", "",
+		"path to install roles (default: $ANSIBLE_ROLES_PATH, then $ANSIBLE_HOME/roles, then ~/.ansible/roles)")
+	fs.StringVar(&cfg.CollectionsPath, "cp", "",
+		"path to install collections (default: $ANSIBLE_COLLECTIONS_PATH, then $ANSIBLE_COLLECTIONS_PATHS, "+
+			"then $ANSIBLE_HOME/collections, then ~/.ansible/collections)")
 	fs.StringVar(&cfg.DeleteName, "d", "", "delete installed role or collection, all other flags are ignored")
-	fs.IntVar(&cfg.Limit, "limit", 0, "limit the number of parallel downloads (affects roles installation only). 0 - no limit (default)")
+	fs.IntVar(&cfg.Limit, "limit", 0,
+		"limit the number of parallel downloads (affects roles installation only). 0 - no limit (default)")
 	fs.BoolVar(&cfg.ListInstalled, "l", false, "list installed roles and collections")
 	fs.BoolVar(&cfg.InstallMissing, "i", true, "install missing roles and collections")
 	fs.BoolVar(&cfg.UpdateFile, "u", false, "update requirements file if newer versions are available")
@@ -98,15 +110,14 @@ func parseFlags() (config.Config, bool) {
 	fs.BoolVar(&cfg.NoTUI, "no-tui", false, "deprecated, interactive mode was removed")
 	fs.BoolVar(&showVersion, "v", false, "print version and exit")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
-	if err := fs.Parse(args); err != nil {
-		utils.Error(err)
-		os.Exit(2)
+	if err := fs.Parse(reordered); err != nil {
+		return nil, false, err
 	}
 	paths := []string{}
 	if len(reqPaths) > 0 {
-		for _, p := range reqPaths {
-			if _, err := os.Stat(p); err == nil {
-				paths = append(paths, p)
+		for _, reqPath := range reqPaths {
+			if _, err := os.Stat(reqPath); err == nil {
+				paths = append(paths, reqPath)
 			}
 		}
 	}
@@ -122,5 +133,5 @@ func parseFlags() (config.Config, bool) {
 	}
 	cfg.RequirementsPath = strings.Join(paths, ";")
 
-	return cfg, showVersion
+	return &cfg, showVersion, nil
 }

@@ -17,10 +17,10 @@ func clearPathEnv(t *testing.T) {
 }
 
 // resolvedPaths resolves install paths for the given -p and -cp flag values.
-func resolvedPaths(t *testing.T, rolesFlag, collectionsFlag string) config.Config {
+func resolvedPaths(t *testing.T, rolesFlag, collectionsFlag string) *config.Config {
 	t.Helper()
-	cfg := config.Config{RolesPath: rolesFlag, CollectionsPath: collectionsFlag}
-	if err := ResolveInstallPaths(&cfg); err != nil {
+	cfg := &config.Config{RolesPath: rolesFlag, CollectionsPath: collectionsFlag}
+	if err := ResolveInstallPaths(cfg); err != nil {
 		t.Fatalf("ResolveInstallPaths error: %v", err)
 	}
 	return cfg

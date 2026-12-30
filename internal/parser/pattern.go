@@ -1,9 +1,10 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -24,10 +25,9 @@ type RequirementsFile struct {
 }
 
 // ParsePattern expands pattern and parses matched files; multiple patterns can be separated by ';'.
-func (p *Parser) ParsePattern(pattern string) ([]RequirementsFile, error) {
-	var files []RequirementsFile
-	patterns := strings.Split(pattern, ";")
-	for _, pat := range patterns {
+func (p *Parser) ParsePattern(pattern string) ([]*RequirementsFile, error) {
+	files := []*RequirementsFile{}
+	for pat := range strings.SplitSeq(pattern, ";") {
 		pat = strings.TrimSpace(pat)
 		if pat == "" {
 			continue
@@ -36,12 +36,19 @@ func (p *Parser) ParsePattern(pattern string) ([]RequirementsFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, path := range paths {
-			entries, additional, colls, extras, mapForm, err := p.ParseFile(path)
+		for _, filePath := range paths {
+			entries, additional, colls, extras, mapForm, err := p.ParseFile(filePath)
 			if err != nil {
 				return nil, err
 			}
-			files = append(files, RequirementsFile{Path: path, Entries: entries, Additional: additional, Collections: colls, Extras: extras, MapForm: mapForm})
+			files = append(files, &RequirementsFile{
+				Path:        filePath,
+				Entries:     entries,
+				Additional:  additional,
+				Collections: colls,
+				Extras:      extras,
+				MapForm:     mapForm,
+			})
 		}
 	}
 	if len(files) == 0 {
@@ -51,8 +58,8 @@ func (p *Parser) ParsePattern(pattern string) ([]RequirementsFile, error) {
 }
 
 // MergeAll merges every parsed file into one deduplicated, sorted slice; earlier files win on name clashes.
-func (p *Parser) MergeAll(files []RequirementsFile) models.File {
-	var merged models.File
+func (p *Parser) MergeAll(files []*RequirementsFile) models.File {
+	merged := models.File{}
 	for i, f := range files {
 		if i == 0 {
 			merged = p.MergeFiles(f.Entries, f.Additional)
@@ -64,8 +71,8 @@ func (p *Parser) MergeAll(files []RequirementsFile) models.File {
 }
 
 // MergeAllCollections merges all collections across files; earlier files win on FQCN clashes.
-func (p *Parser) MergeAllCollections(files []RequirementsFile) models.Collections {
-	var merged models.Collections
+func (p *Parser) MergeAllCollections(files []*RequirementsFile) models.Collections {
+	merged := models.Collections{}
 	for _, f := range files {
 		merged = append(merged, f.Collections...)
 	}
@@ -75,26 +82,38 @@ func (p *Parser) MergeAllCollections(files []RequirementsFile) models.Collection
 }
 
 // UpdateAll updates every file concurrently, sharing one progress channel that is closed when all files finish.
-func (p *Parser) UpdateAll(files []RequirementsFile, progress chan<- CheckProgress) []error {
+func (p *Parser) UpdateAll(files []*RequirementsFile, progress chan<- *CheckProgress) error {
 	errs := make([]error, len(files))
-	var wg sync.WaitGroup
+	wg := sync.WaitGroup{}
 	for i, f := range files {
-		ch := make(chan CheckProgress)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
+		ch := make(chan *CheckProgress)
+		wg.Go(func() {
 			for pr := range ch {
 				progress <- pr
 			}
-		}()
-		go func() {
-			defer wg.Done()
+		})
+		wg.Go(func() {
 			errs[i] = p.UpdateFile(f.Entries, f.Collections, f.Extras, f.MapForm, f.Path, ch)
-		}()
+		})
 	}
 	wg.Wait()
 	close(progress)
-	return errs
+	agg := []string{}
+	prefix := len(files) > 1
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		if prefix {
+			agg = append(agg, files[i].Path+": "+err.Error())
+		} else {
+			agg = append(agg, err.Error())
+		}
+	}
+	if len(agg) > 0 {
+		return errors.New(strings.Join(agg, "\n"))
+	}
+	return nil
 }
 
 // expandPattern returns the sorted regular files matching pattern; wildcard-free patterns pass through as-is.
@@ -117,6 +136,6 @@ func (p *Parser) expandPattern(pattern string) ([]string, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no requirements files match pattern %s", pattern)
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	return files, nil
 }

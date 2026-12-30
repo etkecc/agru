@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/etkecc/agru/internal/models"
 )
 
@@ -27,7 +29,11 @@ func writeTree(t *testing.T) string {
 	mk("molecule/postgres/requirements.yml", "role-postgres")
 	mk("molecule/redis/requirements.yml", "role-redis")
 	mk("molecule/deep/a/requirements.yml", "role-deep")
-	if err := os.WriteFile(filepath.Join(dir, "molecule", "notes.txt"), []byte("not a requirements file"), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(dir, "molecule", "notes.txt"),
+		[]byte("not a requirements file"),
+		0o600,
+	); err != nil {
 		t.Fatalf("writing decoy: %v", err)
 	}
 	return dir
@@ -118,7 +124,8 @@ func TestParsePatternMultiplePatterns(t *testing.T) {
 	dir := writeTree(t)
 	p := New(newFakeRunner())
 
-	pattern := filepath.Join(dir, "molecule", "mariadb", "requirements.yml") + ";" + filepath.Join(dir, "molecule", "redis", "requirements.yml")
+	pattern := filepath.Join(dir, "molecule", "mariadb", "requirements.yml") + ";" +
+		filepath.Join(dir, "molecule", "redis", "requirements.yml")
 	files, err := p.ParsePattern(pattern)
 	if err != nil {
 		t.Fatalf("ParsePattern() error = %v", err)
@@ -134,7 +141,7 @@ func TestParsePatternMultiplePatterns(t *testing.T) {
 
 func TestMergeAll(t *testing.T) {
 	p := New(newFakeRunner())
-	files := []RequirementsFile{
+	files := []*RequirementsFile{
 		{
 			Path:    "a/requirements.yml",
 			Entries: models.File{{Name: "role-a", Version: "v1.0.0"}, {Name: "role-b", Version: "v1.0.0"}},
@@ -175,14 +182,15 @@ func TestUpdateAll(t *testing.T) {
 	p := New(fr)
 	entries := func() models.File { return models.File{{Name: "role-a", Src: "git+" + repo, Version: "v1.0.0"}} }
 
-	ch := make(chan CheckProgress, 64)
-	errs := p.UpdateAll([]RequirementsFile{{Path: f1, Entries: entries()}, {Path: f2, Entries: entries()}}, ch)
-	var events int
+	ch := make(chan *CheckProgress, 64)
+	files := []*RequirementsFile{{Path: f1, Entries: entries()}, {Path: f2, Entries: entries()}}
+	err := p.UpdateAll(files, ch)
+	events := 0
 	for range ch {
 		events++
 	}
-	if len(errs) != 2 || errs[0] != nil || errs[1] != nil {
-		t.Fatalf("UpdateAll() errs = %v, want all nil", errs)
+	if err != nil {
+		t.Fatalf("UpdateAll() err = %v, want nil", err)
 	}
 	if events != 2 {
 		t.Errorf("UpdateAll() progress events = %d, want 2 (one per role, one per file)", events)
@@ -208,19 +216,64 @@ func TestUpdateAllWriteError(t *testing.T) {
 	p := New(fr)
 	entries := func() models.File { return models.File{{Name: "role-a", Src: "git+" + repo, Version: "v1.0.0"}} }
 
-	ch := make(chan CheckProgress, 64)
-	errs := p.UpdateAll([]RequirementsFile{{Path: good, Entries: entries()}, {Path: bad, Entries: entries()}}, ch)
-	var events int
+	ch := make(chan *CheckProgress, 64)
+	files := []*RequirementsFile{{Path: good, Entries: entries()}, {Path: bad, Entries: entries()}}
+	err := p.UpdateAll(files, ch)
+	events := 0
 	for range ch {
 		events++
 	}
 	if events != 2 {
 		t.Errorf("UpdateAll() progress events = %d, want 2 (one per role, one per file)", events)
 	}
-	if errs[0] != nil {
-		t.Errorf("UpdateAll() errs[0] = %v, want nil", errs[0])
+	if err == nil || !strings.Contains(err.Error(), bad+": writing file") {
+		t.Fatalf("UpdateAll() err = %v, want the path-prefixed writing file error", err)
 	}
-	if errs[1] == nil || !strings.Contains(errs[1].Error(), "writing file") {
-		t.Fatalf("UpdateAll() errs[1] = %v, want a writing file error", errs[1])
+}
+
+func TestMergeAllCollections(t *testing.T) {
+	p := New(newFakeRunner())
+
+	// Build collections via YAML sequence so unexported fields are set correctly
+	makeColl := func(name, version string) *models.Collection {
+		y := "- name: " + name + "\n"
+		if version != "" {
+			y += "  version: " + version + "\n"
+		}
+		colls := models.Collections{}
+		if err := yaml.Unmarshal([]byte(y), &colls); err != nil {
+			t.Fatalf("unmarshal collection %s: %v", name, err)
+		}
+		return colls[0]
+	}
+
+	files := []*RequirementsFile{
+		{
+			Path:        "a/requirements.yml",
+			Collections: models.Collections{makeColl("git+https://github.com/ansible-collections/community.docker", "3.13.0")},
+		},
+		{
+			Path: "b/requirements.yml",
+			Collections: models.Collections{
+				makeColl("git+https://github.com/ansible-collections/community.docker", "3.14.0"), // duplicate, first wins
+				makeColl("git+https://github.com/ansible-collections/community.general", "8.0.0"),
+			},
+		},
+	}
+
+	merged := p.MergeAllCollections(files)
+	if len(merged) != 2 {
+		t.Fatalf("MergeAllCollections() len = %d, want 2", len(merged))
+	}
+	// First file's version wins for duplicate
+	byName := make(map[string]*models.Collection)
+	for _, c := range merged {
+		byName[c.GetFQCN()] = c
+	}
+	if byName["community.docker"].Version != "3.13.0" {
+		t.Errorf("community.docker version = %q, want 3.13.0 (first file wins)", byName["community.docker"].Version)
+	}
+	if byName["community.general"].Version != "8.0.0" {
+		t.Errorf("community.general version = %q, want 8.0.0", byName["community.general"].Version)
 	}
 }

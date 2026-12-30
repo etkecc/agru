@@ -2,11 +2,6 @@
 package cli
 
 import (
-	"fmt"
-	"os"
-	"path"
-	"strings"
-
 	"github.com/etkecc/agru/internal/config"
 	"github.com/etkecc/agru/internal/installer"
 	"github.com/etkecc/agru/internal/models"
@@ -28,7 +23,11 @@ func Run(cfg *config.Config, p *parser.Parser, inst *installer.Installer) error 
 	case cfg.ListInstalled:
 		return runList(inst, merged, mergedColls)
 	case cfg.DeleteName != "":
-		return runDelete(cfg, merged)
+		if err := inst.Delete(merged, cfg.DeleteName); err != nil {
+			utils.Error(err)
+			return err
+		}
+		return nil
 	case cfg.UpdateFile:
 		// on -u -i we stop if the update failed, which would otherwise install unreproducible versions.
 		if err := runUpdate(cfg, p, files); err != nil {
@@ -64,47 +63,12 @@ func runList(inst *installer.Installer, merged models.File, mergedColls models.C
 	return nil
 }
 
-// runDelete removes one role or collection directory by name.
-func runDelete(cfg *config.Config, merged models.File) error {
-	// Roles first (win on collision)
-	for _, entry := range merged {
-		if entry.GetName() != cfg.DeleteName {
-			continue
-		}
-		if !models.IsValidRoleName(entry.GetName()) {
-			err := fmt.Errorf("invalid role name %q", entry.GetName())
-			utils.Error(err)
-			return err
-		}
-		if err := installer.RemoveRoleDir(path.Join(cfg.RolesPath, entry.GetName())); err != nil {
-			utils.Error(err)
-			return err
-		}
-		return nil
-	}
-	// Collections use metadata-driven FQCNs, so delete directly from the installed layout.
-	if ns, name, ok := models.SplitFQCN(cfg.DeleteName); ok {
-		c := models.NewResolvedCollection(ns, name, "")
-		target := c.GetPath(cfg.CollectionsPath)
-		if _, err := os.Lstat(target); err == nil {
-			if err := installer.RemoveCollectionDir(target); err != nil {
-				utils.Error(err)
-				return err
-			}
-			return nil
-		}
-	}
-	err := fmt.Errorf("%q is not in the requirements files", cfg.DeleteName)
-	utils.Error(err)
-	return err
-}
-
 // runUpdate drains the version-check channel to stdout and aggregates per-file errors into the returned error.
-func runUpdate(cfg *config.Config, p *parser.Parser, files []parser.RequirementsFile) error {
-	ch := make(chan parser.CheckProgress, 64)
+func runUpdate(cfg *config.Config, p *parser.Parser, files []*parser.RequirementsFile) error {
+	ch := make(chan *parser.CheckProgress, 64)
 	errCh := make(chan error, 1)
-	go func() { errCh <- updateErrors(files, p.UpdateAll(files, ch)) }()
-	var streamed bool
+	go func() { errCh <- p.UpdateAll(files, ch) }()
+	streamed := false
 	for pr := range ch {
 		switch {
 		case pr.Notice != "":
@@ -126,32 +90,17 @@ func runUpdate(cfg *config.Config, p *parser.Parser, files []parser.Requirements
 	return err
 }
 
-// updateErrors joins UpdateAll's per-file errors; a path prefix goes on only when several files matched.
-func updateErrors(files []parser.RequirementsFile, errs []error) error {
-	var agg []string
-	prefix := len(files) > 1 // single file: keep the original unprefixed error wording
-	for i, err := range errs {
-		if err == nil {
-			continue
-		}
-		if prefix {
-			agg = append(agg, files[i].Path+": "+err.Error())
-		} else {
-			agg = append(agg, err.Error())
-		}
-	}
-	if len(agg) > 0 {
-		return fmt.Errorf("%s", strings.Join(agg, "\n"))
-	}
-	return nil
-}
-
 // runInstall drains the install channel to stdout; the returned aggregate only drives the exit code.
-func runInstall(cfg *config.Config, inst *installer.Installer, merged models.File, mergedColls models.Collections) error {
-	ch := make(chan installer.Progress, 64)
+func runInstall(
+	cfg *config.Config,
+	inst *installer.Installer,
+	merged models.File,
+	mergedColls models.Collections,
+) error {
+	ch := make(chan *installer.Progress, 64)
 	errCh := make(chan error, 1)
 	go func() { errCh <- inst.InstallMissing(merged, mergedColls, ch) }()
-	var streamed bool
+	streamed := false
 	for pr := range ch {
 		switch pr.Status {
 		case "active":

@@ -128,7 +128,7 @@ func (i *Installer) readCollectionMeta(dir, cloneRoot string) (*collectionMeta, 
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", metaFile, err)
 	}
-	meta, err := parseCollectionMeta(metaFile, data)
+	meta, err := i.parseCollectionMeta(metaFile, data)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (i *Installer) readCollectionMeta(dir, cloneRoot string) (*collectionMeta, 
 }
 
 // parseCollectionMeta unmarshals galaxy.yml or MANIFEST.json into a common metadata map.
-func parseCollectionMeta(metaFile string, data []byte) (map[string]any, error) {
+func (i *Installer) parseCollectionMeta(metaFile string, data []byte) (map[string]any, error) {
 	if filepath.Base(metaFile) == "MANIFEST.json" {
 		info, err := models.ParseManifest(data)
 		if err != nil {
@@ -170,7 +170,7 @@ func parseCollectionMeta(metaFile string, data []byte) (map[string]any, error) {
 		}
 		return map[string]any{"collection_info": info}, nil
 	}
-	var meta map[string]any
+	meta := map[string]any{}
 	if err := yaml.Unmarshal(data, &meta); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", metaFile, err)
 	}
@@ -224,7 +224,11 @@ func (i *Installer) readInstalledCollection(nsPath, namespace, coll string) *mod
 }
 
 // readInstalledCollectionDocument parses one installed collection manifest and its agru metadata.
-func (i *Installer) readInstalledCollectionDocument(nsPath, namespace, coll string) (*models.Collection, *models.Manifest) {
+func (i *Installer) readInstalledCollectionDocument(
+	nsPath,
+	namespace,
+	coll string,
+) (*models.Collection, *models.Manifest) {
 	manifestPath := path.Join(nsPath, coll, "MANIFEST.json")
 	data, err := fs.ReadFile(i.collFS, manifestPath)
 	if err != nil {

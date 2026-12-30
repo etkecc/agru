@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,7 +38,8 @@ func (p *project) requireInstalled(role, wantVersion string) {
 	}
 	info := p.installInfo(role)
 	if info.Version != wantVersion {
-		p.t.Errorf("%s: %s install info version = %q, want %q (the pinned version)", p.caller.label(), rel, info.Version, wantVersion)
+		p.t.Errorf("%s: %s install info version = %q, want %q (the pinned version)",
+			p.caller.label(), rel, info.Version, wantVersion)
 	}
 	if !commitRe.MatchString(info.InstallCommit) {
 		p.t.Errorf("%s: %s install_commit = %q, want a 40 char commit: reinstall checks and etkecc's scripts read it",
@@ -50,14 +51,14 @@ func (p *project) requireInstalled(role, wantVersion string) {
 }
 
 // installInfo parses a role's meta/.galaxy_install_info.
-func (p *project) installInfo(role string) installInfo {
+func (p *project) installInfo(role string) *installInfo {
 	p.t.Helper()
 	rel := "roles/galaxy/" + role + "/meta/.galaxy_install_info"
-	var info installInfo
+	info := installInfo{}
 	if err := yaml.Unmarshal([]byte(p.read(rel)), &info); err != nil {
 		p.t.Fatalf("%s: parsing %s: %v", p.caller.label(), rel, err)
 	}
-	return info
+	return &info
 }
 
 // requireTextEqual compares whole files: churn, dropped extras and reordering all fail loudly.
@@ -138,12 +139,13 @@ func (p *project) requireSameTree(rel string, before, after map[string]string) {
 	if len(changed) == 0 {
 		return
 	}
-	sort.Strings(changed)
-	p.t.Errorf("%s: %s changed under a run that should have been a no-op: %s", p.caller.label(), rel, strings.Join(changed, ", "))
+	slices.Sort(changed)
+	p.t.Errorf("%s: %s changed under a run that should have been a no-op: %s",
+		p.caller.label(), rel, strings.Join(changed, ", "))
 }
 
 // requireNoInstalls fails when a re-run reported roles that were already installed at their pin.
-func (p *project) requireNoInstalls(r runResult, roles ...string) {
+func (p *project) requireNoInstalls(r *runResult, roles ...string) {
 	p.t.Helper()
 	for _, role := range roles {
 		if strings.Contains(r.output(), role) {

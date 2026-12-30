@@ -78,7 +78,7 @@ func TestGenerateInstallInfo(t *testing.T) {
 		t.Fatalf("GenerateInstallInfo() error = %v", err)
 	}
 
-	var info GalaxyInstallInfo
+	info := GalaxyInstallInfo{}
 	if err := yaml.Unmarshal(outb, &info); err != nil {
 		t.Fatalf("failed to unmarshal generated info: %v", err)
 	}
@@ -186,6 +186,17 @@ func TestIsInstalled(t *testing.T) {
 			t.Error("IsInstalled() = false, want true for installed role")
 		}
 	})
+}
+
+func TestEntryUnsupported(t *testing.T) {
+	e := &Entry{unsupported: "not a git source"}
+	if e.Unsupported() != "not a git source" {
+		t.Errorf("Unsupported()=%q, want not a git source", e.Unsupported())
+	}
+	e2 := &Entry{}
+	if e2.Unsupported() != "" {
+		t.Errorf("Unsupported()=%q, want empty", e2.Unsupported())
+	}
 }
 
 func TestIsValidRoleName(t *testing.T) {

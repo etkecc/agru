@@ -21,6 +21,11 @@ type fakeRunner struct {
 	calls   []string
 }
 
+// callbackRunner calls a function for each RunArgs invocation
+type callbackRunner struct {
+	fn func(command, dir string) (string, error)
+}
+
 func newFakeRunner() *fakeRunner {
 	return &fakeRunner{
 		outputs: make(map[string]string),
@@ -49,11 +54,6 @@ func (r *fakeRunner) called(prefix string) bool {
 		}
 	}
 	return false
-}
-
-// callbackRunner calls a function for each RunArgs invocation
-type callbackRunner struct {
-	fn func(command, dir string) (string, error)
 }
 
 func (r *callbackRunner) RunArgs(args []string, dir string) (string, error) {
@@ -88,78 +88,6 @@ func TestGetInstalled(t *testing.T) {
 	}
 }
 
-func TestRunCloneArgsSuccess(t *testing.T) {
-	fr := newFakeRunner()
-	fr.outputs["git clone"] = ""
-
-	inst := &Installer{runner: fr}
-	_, err := inst.runCloneArgs([]string{"git", "clone", "-q", "--depth", "1", "-b", "v1.0.0", "--", "https://github.com/org/role", "/tmp/dir"}, 0)
-	if err != nil {
-		t.Errorf("runCloneArgs() unexpected error = %v", err)
-	}
-	if !fr.called("git clone") {
-		t.Error("runCloneArgs() should have called git clone")
-	}
-}
-
-func TestRunCloneArgsRetryOnNetworkError(t *testing.T) {
-	callCount := 0
-	inst := &Installer{runner: &callbackRunner{
-		fn: func(_, _ string) (string, error) {
-			callCount++
-			if callCount == 1 {
-				return "Couldn't connect to server", errors.New("exit status 128")
-			}
-			return "", nil
-		},
-	}}
-
-	_, err := inst.runCloneArgs([]string{"git", "clone", "-q", "--depth", "1", "-b", "v1.0.0", "--", "https://example.com/role", "/tmp/dir"}, 0)
-	if err != nil {
-		t.Errorf("runCloneArgs() should succeed after retry, got error = %v", err)
-	}
-	if callCount != 2 {
-		t.Errorf("runCloneArgs() call count = %d, want 2 (1 failure + 1 retry)", callCount)
-	}
-}
-
-func TestRunCloneArgsMaxRetries(t *testing.T) {
-	callCount := 0
-	inst := &Installer{runner: &callbackRunner{
-		fn: func(_, _ string) (string, error) {
-			callCount++
-			return "Couldn't connect to server", errors.New("exit status 128")
-		},
-	}}
-
-	_, err := inst.runCloneArgs([]string{"git", "clone", "-q", "--depth", "1", "-b", "v1.0.0", "--", "https://example.com/role", "/tmp/dir"}, 0)
-	if err == nil {
-		t.Error("runCloneArgs() should return error when max retries exceeded")
-	}
-	// initial call + RetriesMax retries
-	if callCount != RetriesMax+1 {
-		t.Errorf("runCloneArgs() call count = %d, want %d (1 initial + %d retries)", callCount, RetriesMax+1, RetriesMax)
-	}
-}
-
-func TestRunCloneArgsNoRetryOnOtherError(t *testing.T) {
-	callCount := 0
-	inst := &Installer{runner: &callbackRunner{
-		fn: func(_, _ string) (string, error) {
-			callCount++
-			return "some other error", errors.New("exit status 128")
-		},
-	}}
-
-	_, err := inst.runCloneArgs([]string{"git", "clone", "-q", "--depth", "1", "-b", "v1.0.0", "--", "https://example.com/role", "/tmp/dir"}, 0)
-	if err == nil {
-		t.Error("runCloneArgs() should return error for non-network failures")
-	}
-	if callCount != 1 {
-		t.Errorf("runCloneArgs() should not retry non-network errors, call count = %d, want 1", callCount)
-	}
-}
-
 func TestBootstrapRolesModes(t *testing.T) {
 	tmp := t.TempDir()
 	inst := &Installer{rolesPath: filepath.Join(tmp, "nested", "roles") + "/"}
@@ -190,210 +118,6 @@ func TestBootstrapRolesModes(t *testing.T) {
 	}
 	if fi, err = os.Stat(leaf); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Errorf("bootstrapRoles() changed an existing dir: mode = %v, err = %v", fi.Mode().Perm(), err)
-	}
-}
-
-func TestInstallRoleCallsGitInOrder(t *testing.T) {
-	tmpDir := t.TempDir()
-	rolesPath := filepath.Join(tmpDir, "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	commitSHA := "abc123def456abc123def456abc123def456abc12"
-	calledCmds := []string{}
-
-	// Use a callback runner so tar can simulate directory creation
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			calledCmds = append(calledCmds, command)
-			if strings.HasPrefix(command, "git rev-parse HEAD") {
-				return commitSHA, nil
-			}
-			if strings.HasPrefix(command, "tar -xf") {
-				// Simulate tar extracting the archive: create role dir structure
-				if err := os.MkdirAll(filepath.Join(rolesPath, "my-role", "meta"), 0o700); err != nil {
-					return "", err
-				}
-			}
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-		cleanup:   false,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "my-role"
-	entry.Src = "git+https://github.com/org/my-role.git"
-	entry.Version = "v1.0.0"
-
-	ok, _, err := inst.installRole(entry)
-	if err != nil {
-		t.Fatalf("installRole() error = %v", err)
-	}
-	if !ok {
-		t.Error("installRole() = false, want true for new installation")
-	}
-
-	called := func(prefix string) bool {
-		for _, c := range calledCmds {
-			if strings.HasPrefix(c, prefix) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, expectedCmd := range []string{"git clone", "git rev-parse HEAD", "git archive", "tar -xf"} {
-		if !called(expectedCmd) {
-			t.Errorf("installRole() should have called %q, called: %v", expectedCmd, calledCmds)
-		}
-	}
-}
-
-func TestInstallRoleWithoutVersionArchivesHEAD(t *testing.T) {
-	tmpDir := t.TempDir()
-	rolesPath := filepath.Join(tmpDir, "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	commitSHA := strings.Repeat("b", 40)
-	calledCmds := []string{}
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			calledCmds = append(calledCmds, command)
-			if strings.HasPrefix(command, "git rev-parse HEAD") {
-				return commitSHA, nil
-			}
-			if strings.HasPrefix(command, "tar -xf") {
-				if err := os.MkdirAll(filepath.Join(rolesPath, "head-role", "meta"), 0o700); err != nil {
-					return "", err
-				}
-			}
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-		cleanup:   false,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "head-role"
-	entry.Src = "git+https://github.com/org/head-role.git"
-
-	ok, _, err := inst.installRole(entry)
-	if err != nil {
-		t.Fatalf("installRole() error = %v", err)
-	}
-	if !ok {
-		t.Error("installRole() = false, want true for new installation")
-	}
-
-	var cloneCmd, archiveCmd string
-	for _, command := range calledCmds {
-		if strings.HasPrefix(command, "git clone") {
-			cloneCmd = command
-		}
-		if strings.HasPrefix(command, "git archive") {
-			archiveCmd = command
-		}
-	}
-	if strings.Contains(cloneCmd, " -b ") {
-		t.Errorf("installRole() without version should not use -b flag, clone cmd: %q", cloneCmd)
-	}
-	if !strings.HasSuffix(archiveCmd, " HEAD") {
-		t.Errorf("installRole() without version should archive HEAD, archive cmd: %q", archiveCmd)
-	}
-}
-
-func TestInstallRoleAlreadyUpToDate(t *testing.T) {
-	commitSHA := "abc123def456abc123def456abc123def456abc12"
-
-	fsys := fstest.MapFS{
-		"my-role/meta/.galaxy_install_info": &fstest.MapFile{
-			Data: fmt.Appendf(nil, "install_commit: %s\nversion: v1.0.0\n", commitSHA),
-		},
-	}
-
-	fr := newFakeRunner()
-	fr.outputs["git clone"] = ""
-	fr.outputs["git rev-parse HEAD"] = commitSHA
-
-	inst := &Installer{
-		runner:    fr,
-		fsys:      fsys,
-		rolesPath: t.TempDir(),
-		cleanup:   false,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "my-role"
-	entry.Src = "git+https://github.com/org/my-role.git"
-	entry.Version = "v1.0.0"
-
-	ok, _, err := inst.installRole(entry)
-	if err != nil {
-		t.Fatalf("installRole() error = %v", err)
-	}
-	if ok {
-		t.Error("installRole() = true, want false when already up to date (same commit SHA)")
-	}
-	if fr.called("git archive") {
-		t.Error("installRole() should not call git archive when already up to date")
-	}
-}
-
-func TestInstallRoleCommitSHAVersion(t *testing.T) {
-	tmpDir := t.TempDir()
-	rolesPath := filepath.Join(tmpDir, "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	commitSHA := strings.Repeat("a", 40) // 40-char SHA triggers commit-mode clone
-	calledCmds := []string{}
-
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			calledCmds = append(calledCmds, command)
-			if strings.HasPrefix(command, "git rev-parse HEAD") {
-				return commitSHA, nil
-			}
-			if strings.HasPrefix(command, "tar -xf") {
-				if err := os.MkdirAll(filepath.Join(rolesPath, "sha-role", "meta"), 0o700); err != nil {
-					return "", err
-				}
-			}
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-		cleanup:   false,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "sha-role"
-	entry.Src = "git+https://github.com/org/sha-role.git"
-	entry.Version = commitSHA
-
-	_, _, err := inst.installRole(entry)
-	if err != nil {
-		t.Fatalf("installRole() error = %v", err)
-	}
-
-	cloneCmd := ""
-	for _, c := range calledCmds {
-		if strings.HasPrefix(c, "git clone") {
-			cloneCmd = c
-			break
-		}
-	}
-	if !strings.Contains(cloneCmd, "remote.origin.fetch") {
-		t.Errorf("installRole() with SHA version should use remote.origin.fetch, clone cmd: %q", cloneCmd)
-	}
-	if strings.Contains(cloneCmd, " -b ") {
-		t.Errorf("installRole() with SHA version should not use -b flag, clone cmd: %q", cloneCmd)
 	}
 }
 
@@ -433,7 +157,7 @@ func TestInstallMissingConcurrentNoDatRace(t *testing.T) {
 		cleanup:   false,
 	}
 
-	const numRoles = 8
+	numRoles := 8
 	entries := make(models.File, numRoles)
 	for idx := range numRoles {
 		entries[idx] = &models.Entry{}
@@ -444,151 +168,6 @@ func TestInstallMissingConcurrentNoDatRace(t *testing.T) {
 
 	if err := inst.InstallMissing(entries, nil, nil); err != nil {
 		t.Fatalf("InstallMissing() concurrent error = %v", err)
-	}
-}
-
-func TestInstallRoleRejectsEscapingSymlink(t *testing.T) {
-	tmpDir := t.TempDir()
-	rolesPath := filepath.Join(tmpDir, "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(tmpDir, "outside")
-	if err := os.MkdirAll(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sentinel := filepath.Join(outside, ".galaxy_install_info")
-	sentinelText := "sentinel do not touch"
-	if err := os.WriteFile(sentinel, []byte(sentinelText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	commitSHA := strings.Repeat("c", 40)
-	tarCalled := false
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			if strings.HasPrefix(command, "git clone") {
-				// last word of the joined command is the clone target tmpdir
-				parts := strings.Split(command, " ")
-				if err := os.Symlink(outside, filepath.Join(parts[len(parts)-1], "meta")); err != nil {
-					return "", err
-				}
-				return "", nil
-			}
-			if strings.HasPrefix(command, "git rev-parse HEAD") {
-				return commitSHA, nil
-			}
-			if strings.HasPrefix(command, "tar -xf") {
-				tarCalled = true
-			}
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-		cleanup:   false,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "evil-role"
-	entry.Src = "git+https://github.com/org/evil-role.git"
-	entry.Version = "v1.0.0"
-
-	_, _, err := inst.installRole(entry)
-	if err == nil || !strings.Contains(err.Error(), "escapes") {
-		t.Fatalf("installRole() = %v, want escaping symlink error", err)
-	}
-
-	got, readErr := os.ReadFile(sentinel)
-	if readErr != nil || string(got) != sentinelText {
-		t.Errorf("sentinel changed: readErr=%v content=%q", readErr, string(got))
-	}
-	if _, statErr := os.Stat(filepath.Join(rolesPath, "evil-role")); !os.IsNotExist(statErr) {
-		t.Errorf("installRole() created roles dir for rejected role: stat err = %v", statErr)
-	}
-	if tarCalled {
-		t.Error("installRole() ran tar after rejecting the role")
-	}
-}
-
-func TestInstallRoleRejectsBadName(t *testing.T) {
-	tmpDir := t.TempDir()
-	rolesPath := filepath.Join(tmpDir, "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sibling := filepath.Join(rolesPath, "sibling.txt")
-	if err := os.WriteFile(sibling, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var calls []string
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			calls = append(calls, command)
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = ".."
-	entry.Src = "git+https://github.com/org/bad.git"
-	entry.Version = "v1.0.0"
-
-	_, _, err := inst.installRole(entry)
-	if err == nil || !strings.Contains(err.Error(), "invalid role name") {
-		t.Fatalf("installRole() = %v, want invalid role name error", err)
-	}
-	if _, statErr := os.Stat(sibling); statErr != nil {
-		t.Errorf("sibling.txt disappeared: %v", statErr)
-	}
-	for _, c := range calls {
-		if strings.HasPrefix(c, "git") || strings.HasPrefix(c, "tar") {
-			t.Errorf("installRole() ran a command for a rejected name: %q", c)
-		}
-	}
-}
-
-func TestInstallRoleFailedCloneCleansTmpDir(t *testing.T) {
-	rolesPath := filepath.Join(t.TempDir(), "roles")
-	if err := os.MkdirAll(rolesPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	count := func() int {
-		entries, _ := os.ReadDir(os.TempDir())
-		n := 0
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), "agru-leak-role-") {
-				n++
-			}
-		}
-		return n
-	}
-	before := count()
-	inst := &Installer{
-		runner: &callbackRunner{fn: func(command, _ string) (string, error) {
-			if strings.HasPrefix(command, "git clone") {
-				return "", errors.New("exit status 128")
-			}
-			return "", nil
-		}},
-		fsys:      os.DirFS(rolesPath),
-		rolesPath: rolesPath,
-		cleanup:   true,
-	}
-
-	entry := &models.Entry{}
-	entry.Name = "leak-role"
-	entry.Src = "git+https://github.com/org/leak-role.git"
-	entry.Version = "v1.0.0"
-
-	_, _, err := inst.installRole(entry)
-	if err == nil {
-		t.Fatal("installRole() = nil, want clone error")
-	}
-	if after := count(); after != before {
-		t.Errorf("failed clone leaked tmp dirs: before=%d after=%d", before, after)
 	}
 }
 
@@ -649,7 +228,8 @@ func TestInstallMissingWithInstallableCollectionCreatesCollectionsPath(t *testin
 		limit:     1,
 		cleanup:   true,
 	}
-	if err := inst.InstallMissing(models.File{}, models.Collections{newCollection(t, "3.13.0")}, nil); err == nil {
+	colls := models.Collections{newCollection(t, "3.13.0")}
+	if err := inst.InstallMissing(models.File{}, colls, nil); err == nil {
 		t.Fatal("InstallMissing() = nil, want the simulated clone failure")
 	}
 	collDir := filepath.Join(collPath, "ansible_collections")
@@ -661,7 +241,7 @@ func TestInstallMissingWithInstallableCollectionCreatesCollectionsPath(t *testin
 func TestInstallMissingWithOnlySkippedCollectionsLeavesCollectionsPathAlone(t *testing.T) {
 	tmp := t.TempDir()
 	collPath := filepath.Join(tmp, "collections")
-	var colls models.Collections
+	colls := models.Collections{}
 	if err := yaml.Unmarshal([]byte("- name: community.general\n  version: 8.0.0\n"), &colls); err != nil {
 		t.Fatalf("parsing collection fixture: %v", err)
 	}

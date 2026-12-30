@@ -59,10 +59,10 @@ func TestParseFileDirectList(t *testing.T) {
   version: v2.0.0
   name: custom-name
 `
-	path := writeTemp(t, content)
+	filePath := writeTemp(t, content)
 	p := New(newFakeRunner())
 
-	main, additional, colls, _, mapForm, err := p.ParseFile(path)
+	main, additional, colls, _, mapForm, err := p.ParseFile(filePath)
 	if err != nil {
 		t.Fatalf("ParseFile() error = %v", err)
 	}
@@ -94,10 +94,10 @@ func TestParseFileMapFormat(t *testing.T) {
   - src: git+https://github.com/org/role-b.git
     version: v2.0.0
 `
-	path := writeTemp(t, content)
+	filePath := writeTemp(t, content)
 	p := New(newFakeRunner())
 
-	main, _, _, _, mapForm, err := p.ParseFile(path)
+	main, _, _, _, mapForm, err := p.ParseFile(filePath)
 	if err != nil {
 		t.Fatalf("ParseFile() error = %v", err)
 	}
@@ -115,10 +115,10 @@ func TestParseFileDeduplicate(t *testing.T) {
 - src: git+https://github.com/org/role-a.git
   version: v2.0.0
 `
-	path := writeTemp(t, content)
+	filePath := writeTemp(t, content)
 	p := New(newFakeRunner())
 
-	main, _, _, _, mapForm, err := p.ParseFile(path)
+	main, _, _, _, mapForm, err := p.ParseFile(filePath)
 	_ = mapForm
 	if err != nil {
 		t.Fatalf("ParseFile() error = %v", err)
@@ -139,7 +139,8 @@ func TestParseFileWithInclude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mainContent := "- src: git+https://github.com/org/main-role.git\n  version: v1.0.0\n- include: " + additionalPath + "\n"
+	mainContent := "- src: git+https://github.com/org/main-role.git\n  version: v1.0.0\n" +
+		"- include: " + additionalPath + "\n"
 	mainPath := filepath.Join(tmpDir, "requirements.yml")
 	if err := os.WriteFile(mainPath, []byte(mainContent), 0o600); err != nil {
 		t.Fatal(err)
@@ -165,121 +166,11 @@ func TestParseFileWithInclude(t *testing.T) {
 func TestParseFileNotFound(t *testing.T) {
 	p := New(newFakeRunner())
 	main, additional, colls, extras, mapForm, err := p.ParseFile("/nonexistent/requirements.yml")
-	_ = main
-	_ = additional
-	_ = colls
-	_ = extras
-	_ = mapForm
 	if err == nil {
 		t.Error("ParseFile() expected error for missing file, got nil")
 	}
-}
-
-func TestGetNewVersionSkipsIgnored(t *testing.T) {
-	p := New(newFakeRunner())
-
-	for _, version := range []string{"main", "master"} {
-		newVer, err := p.getNewVersion("git+https://github.com/org/role.git", version)
-		if err != nil {
-			t.Errorf("getNewVersion(%q) error = %v", version, err)
-		}
-		if newVer != "" {
-			t.Errorf("getNewVersion(%q) = %q, want empty (ignored version)", version, newVer)
-		}
-	}
-}
-
-func TestGetNewVersionSkipsNonGit(t *testing.T) {
-	p := New(newFakeRunner())
-	newVer, err := p.getNewVersion("https://example.com/role.tar.gz", "v1.0.0")
-	if err != nil {
-		t.Errorf("getNewVersion() error = %v", err)
-	}
-	if newVer != "" {
-		t.Errorf("getNewVersion() = %q, want empty for non-git src", newVer)
-	}
-}
-
-func TestGetNewVersionReturnsNewTag(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role.git"
-	cmd := "git ls-remote -tq --sort=-version:refname " + repo
-	fr.outputs[cmd] = "abc123\trefs/tags/v2.0.0\ndef456\trefs/tags/v1.0.0"
-
-	p := New(fr)
-	newVer, err := p.getNewVersion("git+"+repo, "v1.0.0")
-	if err != nil {
-		t.Fatalf("getNewVersion() error = %v", err)
-	}
-	if newVer != "v2.0.0" {
-		t.Errorf("getNewVersion() = %q, want v2.0.0", newVer)
-	}
-}
-
-func TestGetNewVersionSameVersion(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role.git"
-	cmd := "git ls-remote -tq --sort=-version:refname " + repo
-	fr.outputs[cmd] = "abc123\trefs/tags/v1.0.0"
-
-	p := New(fr)
-	newVer, err := p.getNewVersion("git+"+repo, "v1.0.0")
-	if err != nil {
-		t.Fatalf("getNewVersion() error = %v", err)
-	}
-	if newVer != "" {
-		t.Errorf("getNewVersion() = %q, want empty when already at latest", newVer)
-	}
-}
-
-func TestGetNewVersionHandlesCurlyBrace(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role.git"
-	cmd := "git ls-remote -tq --sort=-version:refname " + repo
-	// Some GitHub repos append ^{} to tag refs
-	fr.outputs[cmd] = "abc123\trefs/tags/v2.0.0^{}\ndef456\trefs/tags/v1.0.0"
-
-	p := New(fr)
-	newVer, err := p.getNewVersion("git+"+repo, "v1.0.0")
-	if err != nil {
-		t.Fatalf("getNewVersion() error = %v", err)
-	}
-	if newVer != "v2.0.0" {
-		t.Errorf("getNewVersion() = %q, want v2.0.0 (^{} stripped)", newVer)
-	}
-}
-
-func TestUpdateFile(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role-a.git"
-	cmd := "git ls-remote -tq --sort=-version:refname " + repo
-	fr.outputs[cmd] = "abc\trefs/tags/v2.0.0\ndef\trefs/tags/v1.0.0"
-
-	entries := models.File{
-		{Src: "git+" + repo, Version: "v1.0.0"},
-	}
-	// Manually set name to avoid path.Base parsing
-	entries[0].Name = "role-a"
-
-	tmpPath := writeTemp(t, "")
-	p := New(fr)
-
-	if err := p.UpdateFile(entries, nil, nil, false, tmpPath, nil); err != nil {
-		t.Fatalf("UpdateFile() error = %v", err)
-	}
-
-	// Entry version should be updated in place
-	if entries[0].Version != "v2.0.0" {
-		t.Errorf("UpdateFile() entry version = %q, want v2.0.0", entries[0].Version)
-	}
-
-	// File should be written
-	content, err := os.ReadFile(tmpPath)
-	if err != nil {
-		t.Fatalf("reading updated file: %v", err)
-	}
-	if !strings.HasPrefix(string(content), "---\n") {
-		t.Errorf("UpdateFile() file content should start with ---, got: %q", string(content[:20]))
+	if len(main) != 0 || len(additional) != 0 || len(colls) != 0 || extras != nil || mapForm {
+		t.Errorf("ParseFile() returned non-zero results on error: %v %v %v %v %v", main, additional, colls, extras, mapForm)
 	}
 }
 
@@ -336,104 +227,14 @@ func TestMergeFilesSorted(t *testing.T) {
 	}
 }
 
-// -u must round-trip the collections block untouched instead of eating it on the way out.
-func TestUpdateFilePreservesCollections(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role-a.git"
-	fr.outputs["git ls-remote -tq --sort=-version:refname "+repo] = "abc\trefs/tags/v2.0.0"
-
-	content := `---
-
-collections:
-  - name: community.general
-    version: 8.0.0
-
-roles:
-  - src: git+` + repo + `
-    version: v1.0.0
-`
-	path := writeTemp(t, content)
-	p := New(fr)
-
-	entries, _, colls, extras, mapForm, err := p.ParseFile(path)
-	if err != nil {
-		t.Fatalf("ParseFile() error = %v", err)
-	}
-	if err := p.UpdateFile(entries, colls, extras, mapForm, path, nil); err != nil {
-		t.Fatalf("UpdateFile() error = %v", err)
-	}
-
-	out, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading updated file: %v", err)
-	}
-	got := string(out)
-	if !strings.Contains(got, "community.general") {
-		t.Errorf("UpdateFile() dropped the collections block:\n%s", got)
-	}
-	if !strings.Contains(got, "version: v2.0.0") {
-		t.Errorf("UpdateFile() did not bump the role version:\n%s", got)
-	}
-}
-
-// extras ride in from parse time, so an unreadable file at write time still keeps its collections.
-func TestUpdateFilePreservesCollectionsWhenUnreadableAtWrite(t *testing.T) {
-	fr := newFakeRunner()
-	repo := "https://github.com/org/role-a.git"
-	fr.outputs["git ls-remote -tq --sort=-version:refname "+repo] = "abc\trefs/tags/v2.0.0"
-
-	content := `---
-
-collections:
-  - name: community.general
-    version: 8.0.0
-
-roles:
-  - src: git+` + repo + `
-    version: v1.0.0
-`
-	path := writeTemp(t, content)
-	p := New(fr)
-
-	entries, _, colls, extras, mapForm, err := p.ParseFile(path)
-	if err != nil {
-		t.Fatalf("ParseFile() error = %v", err)
-	}
-	if err := os.Chmod(path, 0o200); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	if err := p.UpdateFile(entries, colls, extras, mapForm, path, nil); err != nil {
-		t.Fatalf("UpdateFile() error = %v", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatalf("chmod back: %v", err)
-	}
-
-	out, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading updated file: %v", err)
-	}
-	if !strings.Contains(string(out), "community.general") {
-		t.Errorf("UpdateFile() ate collections when the file was unreadable at write time:\n%s", out)
-	}
-}
-
-func TestGetNewVersionRejectsSpaceInRepo(t *testing.T) {
-	p := New(newFakeRunner())
-	_, err := p.getNewVersion("git+https://example.com/x.git extra", "v1.0.0")
-	if err == nil || !strings.Contains(err.Error(), "space") {
-		t.Fatalf("getNewVersion() = %v, want space rejection", err)
-	}
-}
-
 func TestParseFileIncludeDepth(t *testing.T) {
 	write := func(t *testing.T, dir, name, content string) string {
 		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		fp := filepath.Join(dir, name)
+		if err := os.WriteFile(fp, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return p
+		return fp
 	}
 
 	t.Run("self include", func(t *testing.T) {

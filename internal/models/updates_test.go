@@ -6,7 +6,7 @@ import (
 )
 
 func TestUpdatedItemsAdd(t *testing.T) {
-	var u UpdatedItems
+	u := UpdatedItems{}
 	u = u.Add("role-a", "v1.0.0", "v2.0.0")
 	u = u.Add("role-b", "", "v1.0.0")
 
@@ -22,7 +22,7 @@ func TestUpdatedItemsAdd(t *testing.T) {
 }
 
 func TestUpdatedItemsStringUpdated(t *testing.T) {
-	var u UpdatedItems
+	u := UpdatedItems{}
 	u = u.Add("role-a", "v1.0.0", "v2.0.0")
 	result := u.String("changes:\n")
 
@@ -38,7 +38,7 @@ func TestUpdatedItemsStringUpdated(t *testing.T) {
 }
 
 func TestUpdatedItemsStringAdded(t *testing.T) {
-	var u UpdatedItems
+	u := UpdatedItems{}
 	u = u.Add("role-b", "", "v1.0.0")
 	result := u.String("")
 
@@ -51,7 +51,7 @@ func TestUpdatedItemsStringAdded(t *testing.T) {
 }
 
 func TestUpdatedItemsStringSorted(t *testing.T) {
-	var u UpdatedItems
+	u := UpdatedItems{}
 	u = u.Add("zebra", "v1.0.0", "v2.0.0")
 	u = u.Add("alpha", "v1.0.0", "v2.0.0")
 	u = u.Add("mango", "v1.0.0", "v2.0.0")

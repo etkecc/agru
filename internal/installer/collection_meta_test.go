@@ -13,7 +13,11 @@ func TestDiscoverCollectionsUsesSymlinkSafeSubdir(t *testing.T) {
 		t.Fatalf("mkdir real clone: %v", err)
 	}
 	galaxy := "namespace: community\nname: alpha\nversion: 1.0.0\n"
-	if err := os.WriteFile(filepath.Join(realRoot, "namespace", "collectionA", "galaxy.yml"), []byte(galaxy), 0o600); err != nil {
+	if err := os.WriteFile(
+		filepath.Join(realRoot, "namespace", "collectionA", "galaxy.yml"),
+		[]byte(galaxy),
+		0o600,
+	); err != nil {
 		t.Fatalf("writing galaxy.yml: %v", err)
 	}
 	linkRoot := filepath.Join(root, "link")
