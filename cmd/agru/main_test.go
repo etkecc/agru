@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -39,6 +40,38 @@ func TestParseFlagsRepeatedR(t *testing.T) {
 	}
 	if cfg.RequirementsPath != a+";"+b {
 		t.Errorf("RequirementsPath = %q, want %q", cfg.RequirementsPath, a+";"+b)
+	}
+}
+
+func TestParseFlagsRequirementsGlobs(t *testing.T) {
+	orig := os.Args
+	defer func() { os.Args = orig }()
+
+	dir := t.TempDir()
+	literal := filepath.Join(dir, "requirements.yml")
+	if err := os.WriteFile(literal, []byte("roles: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	glob := filepath.Join(dir, "molecule", "**", "requirements.yml")
+	brace := filepath.Join(dir, "{a,b}.yml")
+	// Quoted globs must reach ParsePattern, even if the pattern itself
+	// is not a literal path or happens to have no matching files.
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"glob only", []string{"-r", glob}, glob},
+		{"multiple patterns and literal", []string{"-r", glob, "-r", literal, "-r", brace}, glob + ";" + literal + ";" + brace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			os.Args = append([]string{"agru"}, tc.args...)
+			cfg, _ := parseFlags()
+			if cfg.RequirementsPath != tc.want {
+				t.Errorf("RequirementsPath = %q, want %q", cfg.RequirementsPath, tc.want)
+			}
+		})
 	}
 }
 

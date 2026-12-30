@@ -105,7 +105,8 @@ func parseFlags() (config.Config, bool) {
 	paths := []string{}
 	if len(reqPaths) > 0 {
 		for _, p := range reqPaths {
-			if _, err := os.Stat(p); err == nil {
+			// Leave glob expansion (including reporting unmatched patterns) to ParsePattern.
+			if _, err := os.Stat(p); err == nil || strings.ContainsAny(p, "*?[{") {
 				paths = append(paths, p)
 			}
 		}
