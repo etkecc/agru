@@ -116,9 +116,14 @@ func (p *Parser) UpdateAll(files []*RequirementsFile, progress chan<- *CheckProg
 	return nil
 }
 
+// IsPattern reports whether pattern contains wildcard characters expanded by ParsePattern.
+func IsPattern(pattern string) bool {
+	return strings.ContainsAny(pattern, "*?[{")
+}
+
 // expandPattern returns the sorted regular files matching pattern; wildcard-free patterns pass through as-is.
 func (p *Parser) expandPattern(pattern string) ([]string, error) {
-	if !strings.ContainsAny(pattern, "*?[{") {
+	if !IsPattern(pattern) {
 		return []string{pattern}, nil
 	}
 	matches, err := doublestar.FilepathGlob(pattern)

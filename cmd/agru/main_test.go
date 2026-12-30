@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -38,6 +39,44 @@ func TestParseFlagsRepeatedR(t *testing.T) {
 	}
 	if cfg.RequirementsPath != a+";"+b {
 		t.Errorf("RequirementsPath = %q, want %q", cfg.RequirementsPath, a+";"+b)
+	}
+}
+
+func TestParseFlagsPreservesGlobs(t *testing.T) {
+	dir := t.TempDir()
+	literal := filepath.Join(dir, "requirements.yml")
+	if err := os.WriteFile(literal, []byte("roles: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recursive := filepath.Join(dir, "molecule", "**", "requirements.yml")
+	unmatched := filepath.Join(dir, "nothing", "**", "requirements.yml")
+	brace := filepath.Join(dir, "{a,b}.yml")
+	class := filepath.Join(dir, "requirements[12].yml")
+	question := filepath.Join(dir, "requirements?.yml")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"recursive glob", []string{"-r", recursive, "-u"}, recursive},
+		{"unmatched glob", []string{"-r", unmatched}, unmatched},
+		{
+			"repeated globs and literal",
+			[]string{"-r", recursive, "-r", literal, "-r", brace, "-r", class, "-r", question},
+			recursive + ";" + literal + ";" + brace + ";" + class + ";" + question,
+		},
+		{"positional glob", []string{recursive, "-u"}, recursive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := parseFlags(tc.args)
+			if err != nil {
+				t.Fatalf("parseFlags() error = %v", err)
+			}
+			if cfg.RequirementsPath != tc.want {
+				t.Errorf("RequirementsPath = %q, want %q", cfg.RequirementsPath, tc.want)
+			}
+		})
 	}
 }
 

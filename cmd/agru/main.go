@@ -86,6 +86,15 @@ func reorderArgs(args []string) []string {
 	return append(flags, pos...)
 }
 
+// isRequirementsInput keeps existing paths and wildcard patterns for ParsePattern; nonexistent literals are ignored.
+func isRequirementsInput(path string) bool {
+	if parser.IsPattern(path) {
+		return true
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func parseFlags(args []string) (*config.Config, bool, error) {
 	reordered := reorderArgs(args)
 	fs := flag.NewFlagSet("agru", flag.ContinueOnError)
@@ -114,18 +123,14 @@ func parseFlags(args []string) (*config.Config, bool, error) {
 		return nil, false, err
 	}
 	paths := []string{}
-	if len(reqPaths) > 0 {
-		for _, reqPath := range reqPaths {
-			if _, err := os.Stat(reqPath); err == nil {
-				paths = append(paths, reqPath)
-			}
+	for _, reqPath := range reqPaths {
+		if isRequirementsInput(reqPath) {
+			paths = append(paths, reqPath)
 		}
 	}
 	for _, a := range fs.Args() {
-		if !strings.HasPrefix(a, "-") {
-			if _, err := os.Stat(a); err == nil {
-				paths = append(paths, a)
-			}
+		if !strings.HasPrefix(a, "-") && isRequirementsInput(a) {
+			paths = append(paths, a)
 		}
 	}
 	if len(paths) == 0 {
